@@ -2136,3 +2136,8 @@ html:not([data-theme="playful"]) .feature-group-title {
 }
 html:not([data-theme="playful"]) .feature-list { max-height: 50vh; padding: 0 2px 4px; }
 html:not([data-theme="playful"]) .modal-body { background: var(--a-surface); }
+
+html:not([data-theme="playful"]) .confirm-modal { width: min(420px, calc(100vw - 32px)); }
+html:not([data-theme="playful"]) .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+html:not([data-theme="playful"]) .btn-danger-soft { background: var(--a-red); color: #fff; border-color: transparent; }
+html:not([data-theme="playful"]) .btn-danger-soft:hover:not(:disabled) { background: #b80012; }

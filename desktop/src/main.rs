@@ -11,12 +11,14 @@ use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:17665";
@@ -27,6 +29,7 @@ const MAX_URL_LEN: usize = 4096;
 const MAX_TITLE_LEN: usize = 160;
 
 static VIEWER_COUNTER: AtomicU64 = AtomicU64::new(1);
+static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
 struct AppState {
     base_url: String,
@@ -657,6 +660,110 @@ fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    match event.id().as_ref() {
+        "show" => show_main(app),
+        "reload" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.location.reload()");
+            }
+        }
+        "fullscreen" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+                let _ = window.set_fullscreen(!is_fullscreen);
+            }
+        }
+        "quit" => {
+            if let Some(state) = app.try_state::<AppState>() {
+                stop_daemon(&state);
+            }
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn setup_native_chrome(
+    app: &mut tauri::App,
+    main_window: &tauri::WebviewWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let show_item = MenuItemBuilder::with_id("show", "Show PhoneGlide")
+        .accelerator("CmdOrCtrl+Shift+O")
+        .build(app)?;
+    let reload_item = MenuItemBuilder::with_id("reload", "Reload")
+        .accelerator("CmdOrCtrl+R")
+        .build(app)?;
+    let fullscreen_item = MenuItemBuilder::with_id("fullscreen", "Toggle Fullscreen")
+        .accelerator("F11")
+        .build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "Quit PhoneGlide")
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
+
+    let app_menu = MenuBuilder::new(app)
+        .item(&show_item)
+        .item(&reload_item)
+        .item(&fullscreen_item)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+    app.set_menu(app_menu)?;
+
+    let tray_show = MenuItemBuilder::with_id("show", "Show PhoneGlide").build(app)?;
+    let tray_quit = MenuItemBuilder::with_id("quit", "Quit PhoneGlide").build(app)?;
+    let tray_menu = MenuBuilder::new(app)
+        .item(&tray_show)
+        .separator()
+        .item(&tray_quit)
+        .build()?;
+    let mut tray_builder = TrayIconBuilder::with_id("phoneglide-tray")
+        .tooltip("PhoneGlide")
+        .menu(&tray_menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| handle_menu_event(app, event))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    match tray_builder.build(app) {
+        Ok(_) => {
+            TRAY_READY.store(true, Ordering::Relaxed);
+        }
+        Err(err) => {
+            eprintln!("PhoneGlide tray icon unavailable on this desktop: {err}");
+        }
+    }
+
+    if TRAY_READY.load(Ordering::Relaxed) {
+        let window = main_window.clone();
+        main_window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        });
+    }
+    Ok(())
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let boot = bootstrap();
     let base_url = boot.base_url.clone();
@@ -670,7 +777,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         daemon: Mutex::new(boot.child),
     });
 
-    if let Some(err) = error {
+    let main_window = if let Some(err) = error {
         eprintln!("PhoneGlide desktop setup failed: {err}");
         let init_script = format!(
             "window.__PHONEGLIDE_ERROR__ = {};",
@@ -681,7 +788,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .inner_size(720.0, 560.0)
             .min_inner_size(520.0, 420.0)
             .initialization_script(&init_script)
-            .build()?;
+            .build()?
     } else {
         let url = format!(
             "{}/?token={}",
@@ -693,13 +800,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .title("PhoneGlide")
             .inner_size(1280.0, 860.0)
             .min_inner_size(900.0, 600.0)
-            .build()?;
-    }
+            .build()?
+    };
+    setup_native_chrome(app, &main_window)?;
     Ok(())
 }
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             open_panel,

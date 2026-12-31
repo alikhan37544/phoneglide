@@ -654,7 +654,17 @@ function init() {
   state.selectedId = localGet('pg_selected_device') || null;
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && document.querySelector('.modal-overlay')) closeModal();
+    if (e.key === 'Escape' && document.querySelector('.modal-overlay')) { closeModal(); return; }
+    const target = e.target;
+    const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+    if (e.key === '/' && !typing && !document.querySelector('.modal-overlay')) {
+      const search = document.getElementById('apps-search');
+      if (search) { e.preventDefault(); search.focus(); search.select(); }
+    } else if (e.key === 'Escape' && target && target.id === 'apps-search') {
+      target.value = '';
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.blur();
+    }
   });
   try {
     const scheme = window.matchMedia('(prefers-color-scheme: dark)');
@@ -830,6 +840,7 @@ function renderMain() {
 
   const previousMain = root.querySelector('.main');
   const scrollTop = previousMain ? previousMain.scrollTop : 0;
+  const focusInfo = captureFocus(root);
   const data = state.data;
   const devices = data.devices;
   const sessions = data.sessions;
@@ -850,6 +861,30 @@ function renderMain() {
   const newMain = root.querySelector('.main');
   if (newMain) newMain.scrollTop = state.resetScroll ? 0 : scrollTop;
   state.resetScroll = false;
+  restoreFocus(root, focusInfo);
+}
+
+function captureFocus(root) {
+  const el = document.activeElement;
+  if (!el || el === document.body || !root || !root.contains(el)) return null;
+  const tag = el.tagName.toLowerCase();
+  const cls = typeof el.className === 'string' ? el.className : '';
+  const label = (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+  const same = Array.from(root.querySelectorAll(tag)).filter(x => (typeof x.className === 'string' ? x.className : '') === cls);
+  return { tag, cls, id: el.id || '', label, index: Math.max(0, same.indexOf(el)) };
+}
+
+function restoreFocus(root, info) {
+  if (!info || !root) return;
+  let target = null;
+  if (info.id) { try { target = root.querySelector('#' + CSS.escape(info.id)); } catch (_) { target = null; } }
+  const same = Array.from(root.querySelectorAll(info.tag)).filter(x => (typeof x.className === 'string' ? x.className : '') === info.cls);
+  if (!target) {
+    target = same.find(x => (x.getAttribute('aria-label') || x.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90) === info.label) || same[info.index] || null;
+  }
+  if (target && typeof target.focus === 'function' && !target.disabled) {
+    try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) { /* ignore */ } }
+  }
 }
 
 function buildSidebar(devices, selected) {
@@ -1509,7 +1544,12 @@ async function stopSession(s) {
 }
 
 async function disconnectDevice(dev) {
-  const ok = window.confirm(`Disconnect ${deviceName(dev)}?\n\nOpen mirror windows are not closed automatically.`);
+  const ok = await confirmAction({
+    title: `Disconnect ${deviceName(dev)}?`,
+    message: 'Open mirror windows are not closed automatically. You can reconnect later from Add device or Refresh.',
+    confirmLabel: 'Disconnect',
+    danger: true,
+  });
   if (!ok) return;
   pending.disconnects.add(dev.id);
   renderMain();
@@ -1625,6 +1665,33 @@ function closeModal(immediate) {
   if (focusTarget && typeof focusTarget.focus === 'function' && document.contains(focusTarget)) {
     try { focusTarget.focus(); } catch (_) { /* ignore */ }
   }
+}
+
+/* In-app confirmation sheet (replaces window.confirm; focus-trapped and themed). */
+function confirmAction(opts) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+      closeModal();
+    };
+    const modal = openModal({
+      title: opts.title || 'Confirm',
+      subtitle: opts.message || '',
+      className: 'confirm-modal',
+      dismissOnBackdrop: false,
+      onClose: () => { if (!settled) { settled = true; resolve(false); } },
+    });
+    if (!modal) { settled = true; resolve(false); return; }
+    const cancelBtn = h('button', { type: 'button', class: 'btn btn-paper', onclick: () => finish(false) }, h('span', null, opts.cancelLabel || 'Cancel'));
+    const okBtn = h('button', { type: 'button', class: `btn ${opts.danger ? 'btn-danger-soft' : 'btn-coral'}`, onclick: () => finish(true) }, h('span', null, opts.confirmLabel || 'Continue'));
+    modal.bodyEl.replaceChildren(h('div', { class: 'confirm-actions' }, cancelBtn, okBtn));
+    setTimeout(() => {
+      try { (opts.danger ? cancelBtn : okBtn).focus(); } catch (_) { /* ignore */ }
+    }, 0);
+  });
 }
 
 function setButtonBusy(btn, text) {
@@ -1890,7 +1957,12 @@ async function openFeaturesModal() {
     const gating = ['mirror', 'multi_window', 'virtual_display', 'ios_coredevice', 'airplay'];
     const turningOffGating = gating.some(k => updates[k] === false && features[k] !== false);
     if (activeSessions.length && turningOffGating) {
-      const ok = window.confirm('Some sessions are currently open. Turning these features off prevents new sessions; existing windows stay open until you stop them.\n\nContinue?');
+      const ok = await confirmAction({
+        title: 'Turn off features with active sessions?',
+        message: 'Existing windows stay open until you stop them. New sessions that need these features will be unavailable.',
+        confirmLabel: 'Turn Off',
+        danger: true,
+      });
       if (!ok) return;
     }
     setButtonBusy(saveBtn, 'Saving…');
@@ -2203,7 +2275,7 @@ function setupAppsPanel() {
   const noticeSlot = h('div', { class: 'slot' });
 
   const searchInput = h('input', {
-    class: 'input search-input', type: 'search', placeholder: 'Search apps by name or package…',
+    class: 'input search-input', id: 'apps-search', type: 'search', placeholder: 'Search apps by name or package…',
     'aria-label': 'Search apps', autocomplete: 'off', spellcheck: 'false',
   });
   searchInput.addEventListener('input', () => { ui.search = searchInput.value; renderList(); });
@@ -2707,7 +2779,12 @@ function setupFilesPanel() {
 
   async function deleteEntry(entry) {
     if (ui.deleting.has(entry.path) || ui.uploading) return;
-    const ok = window.confirm(`Delete “${entry.name}” from the device?\n\nThis permanently removes it and cannot be undone.`);
+    const ok = await confirmAction({
+      title: `Delete “${entry.name}”?`,
+      message: 'This permanently removes it from the device and cannot be undone.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
     if (!ok) return;
     ui.deleting.add(entry.path);
     renderList();
@@ -2929,7 +3006,12 @@ function setupDevicePanel() {
   async function disconnect() {
     const dev = ui.device;
     if (!dev || ui.disconnecting) return;
-    const ok = window.confirm(`Disconnect ${deviceName(dev)}?\n\nOpen mirror windows are not closed automatically.`);
+    const ok = await confirmAction({
+      title: `Disconnect ${deviceName(dev)}?`,
+      message: 'Open mirror windows are not closed automatically.',
+      confirmLabel: 'Disconnect',
+      danger: true,
+    });
     if (!ok) return;
     ui.disconnecting = true;
     render();

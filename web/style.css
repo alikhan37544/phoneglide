@@ -4664,3 +4664,5 @@ button {
 
 .theme-switch-options { grid-template-columns: repeat(4, 1fr); }
 .tool-summary { display: none; }
+
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }

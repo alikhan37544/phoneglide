@@ -264,3 +264,16 @@ rsvg-convert -w 1024 -h 1024 icon.svg -o icon-1024.png
   was not automated. A live default-port daemon spawn was not exercised because
   an existing daemon already occupied `127.0.0.1:17665` on this host (the spawn
   path was compiled and unit-tested via the parsing/validation helpers only).
+
+## Native desktop chrome
+
+The Tauri shell behaves like a proper desktop app, not just a browser wrapper:
+
+- **Single instance** — launching PhoneGlide again focuses and reveals the existing main window (`tauri-plugin-single-instance`).
+- **System tray** — tray icon with **Show PhoneGlide** and **Quit PhoneGlide**. Left-clicking the tray icon reveals the main window. When a tray is available, closing the main window hides it to the tray so mirror/app sessions and the daemon keep running; use **Quit PhoneGlide** (tray, menu, or `Ctrl/Cmd+Q`) to stop the daemon and exit.
+- **Native menu** — Show PhoneGlide (`Cmd/Ctrl+Shift+O`), Reload (`Cmd/Ctrl+R`), Toggle Fullscreen (`F11`), Quit (`Cmd/Ctrl+Q`).
+- **Native workspace windows** — app drawer, files, device, iOS viewer, and future panels open as real Tauri windows through `open_panel` / `open_viewer`.
+- **Themes** — the embedded UI defaults to the Apple-inspired Light theme with Auto, Dark, and Sticker Book options; choices persist per app webview.
+- **Release bundles** — `.github/workflows/release.yml` builds the daemon and desktop shell on Linux, Windows, and macOS, stages the daemon beside the desktop executable, and attaches archives to tagged GitHub releases.
+
+Linux tray support uses libayatana-appindicator (installed by the release workflow). On desktops without a tray host the shell logs a warning and keeps the normal close-to-quit behavior.
