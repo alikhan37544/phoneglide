@@ -615,8 +615,8 @@ function humanizePackage(pkg) {
 function appTitle(app) {
   const label = app && app.label ? String(app.label) : '';
   const pkg = app && app.package ? String(app.package) : '';
-  if (isCalmTheme() && (!label || label === pkg)) return humanizePackage(pkg);
-  return label || pkg || 'App';
+  if (!label || label === pkg) return humanizePackage(pkg);
+  return label;
 }
 
 function deviceOnline(dev) {
@@ -3706,7 +3706,9 @@ function setupAppsPanel() {
     try {
       const results = await Promise.allSettled([
         api(`/api/devices/${encodeURIComponent(deviceId)}`),
-        api(appsPath),
+        // First load resolves readable labels from APK manifests/resources;
+        // allow extra time on wireless connections (results are cached).
+        api(appsPath, { timeout: 120000 }),
       ]);
       if (seq !== ui.seq) return;
       const devRes = results[0];

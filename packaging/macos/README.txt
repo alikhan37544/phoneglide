@@ -1,9 +1,9 @@
-PhoneGlide 1.1.1 — macOS (universal: Apple Silicon + Intel)
+PhoneGlide 1.1.2 — macOS (universal: Apple Silicon + Intel)
 ==========================================================
 
 Install
 -------
-1. Open PhoneGlide-1.1.1-macos-universal.dmg.
+1. Open PhoneGlide-1.1.2-macos-universal.dmg.
 2. Drag PhoneGlide into Applications.
 3. The first launch: if macOS says the app cannot be opened because the
    developer cannot be verified, right-click (Control-click) PhoneGlide in

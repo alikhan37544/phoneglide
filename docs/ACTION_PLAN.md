@@ -1,11 +1,11 @@
 # PhoneGlide audit action plan
 
-Tracked from the 54-agent audit and the 1.1.1 release work. Check an item only
+Tracked from the 54-agent audit and the 1.1.2 release work. Check an item only
 when the code + tests are in place. Sections are ordered by risk.
 
-## P0 — trust, security, and lifecycle (1.1.1 focus)
+## P0 — trust, security, and lifecycle (1.1.2 focus)
 
-### Done in 1.1.1
+### Done in 1.1.2
 - [x] Stop logging tokenized URLs; use one-time bootstrap tickets for `--open`
       (`cmd/phoneglide/main.go`, `internal/server/server.go`, `web/app.js`).
 - [x] Support fragment token handoff and strip it from browser history
@@ -63,7 +63,7 @@ when the code + tests are in place. Sections are ordered by risk.
 
 ## P1 — reliability, UX, and polish
 
-### Done in 1.1.1
+### Done in 1.1.2
 - [x] Android mirror quality changes restart active scrcpy sessions with new
       `--max-size`, `--video-bit-rate`, `--max-fps`; unchanged quality reuses
       the existing window (`internal/core/session.go`, `internal/core/core.go`).
@@ -106,8 +106,8 @@ when the code + tests are in place. Sections are ordered by risk.
 
 ## P2 — release quality and product depth
 
-### Done in 1.1.1
-- [x] Version bump to 1.1.1 and release notes/docs refresh.
+### Done in 1.1.2
+- [x] Version bump to 1.1.2 and release notes/docs refresh.
 - [x] Updated roadmap with shipped reconnect/quality work.
 - [x] Linux/macOS/Windows package documentation version strings updated.
 - [x] CI continues to run Go tests, vet, race, and JS syntax checks.

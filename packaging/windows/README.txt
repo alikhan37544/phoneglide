@@ -1,9 +1,9 @@
-PhoneGlide 1.1.1 — Windows
+PhoneGlide 1.1.2 — Windows
 ==========================
 
 Install
 -------
-Run PhoneGlide-1.1.1-windows-amd64-setup.exe. It installs per-user to
+Run PhoneGlide-1.1.2-windows-amd64-setup.exe. It installs per-user to
 %LOCALAPPDATA%\Programs\PhoneGlide and adds Start Menu and Desktop shortcuts.
 No administrator rights are required.
 

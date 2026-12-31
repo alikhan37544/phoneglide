@@ -1,8 +1,14 @@
-# PhoneGlide 1.1.1
+# PhoneGlide 1.1.2
 
-**One desktop, every phone.** PhoneGlide 1.1.1 fixes Android wireless full-screen scaling and makes Android quality profiles easy to reach alongside open windows.
+**One desktop, every phone.** PhoneGlide 1.1.2 fixes Android app names so the app drawer and native app-window titles show the real installed app label instead of package-derived names.
 
-## Fixed in 1.1.1
+## Fixed in 1.1.2
+
+- **Real Android application names:** PhoneGlide now resolves each Android app's `android:label` from its APK manifest/resources (falling back to a humanized package name only when metadata is unavailable). Names like `Level Devil`, `Subway Surf`, `YouTube Music`, `Swiggy`, and `Zomato` appear in the app drawer, search, launch toasts, and native scrcpy window titles (`PhoneGlide — Level Devil`) instead of names like `Game`, `Subwaysurf`, or `com.kiloo.subwaysurf`.
+- Labels are cached per package/APK path in `android_app_labels.json` under the PhoneGlide config directory (0600), so the first app-drawer load resolves names and later opens are instant.
+- The app drawer shows a longer timeout on first resolution over wireless links and humanizes any remaining unresolved package names in every theme (including Sticker Book).
+
+## Fixed in 1.1.1 (Android wireless scaling + options)
 
 - **Android wireless full-screen scaling:** the default **Adaptive (Auto)** profile no longer adds `--max-size=1280` on Wi-Fi. Android now mirrors at native resolution on Wi-Fi just like USB, so scrcpy flex displays/app windows scale to fill correctly. Explicit profiles (High FPS, Balanced, Sharp, Data saver) still apply their documented caps.
 - **Android quality options everywhere:**
@@ -12,13 +18,13 @@
   - The hero quality bar remains available whenever an Android device is selected.
 - Updated quality spec labels to show **full size · 8 Mbps · 60 fps** for Adaptive on both USB and Wi-Fi.
 
-## Downloads (1.1.1)
+## Downloads (1.1.2)
 
 | Platform | Package |
 | --- | --- |
-| Linux x86_64 | `PhoneGlide-1.1.1-linux-amd64.deb` · `PhoneGlide-1.1.1-linux-amd64.tar.gz` |
-| Windows x64 | `PhoneGlide-1.1.1-windows-amd64-setup.exe` · `PhoneGlide-1.1.1-windows-amd64.zip` |
-| macOS 11+ universal | `PhoneGlide-1.1.1-macos-universal.dmg` · `PhoneGlide-1.1.1-macos-universal.zip` |
+| Linux x86_64 | `PhoneGlide-1.1.2-linux-amd64.deb` · `PhoneGlide-1.1.2-linux-amd64.tar.gz` |
+| Windows x64 | `PhoneGlide-1.1.2-windows-amd64-setup.exe` · `PhoneGlide-1.1.2-windows-amd64.zip` |
+| macOS 11+ universal | `PhoneGlide-1.1.2-macos-universal.dmg` · `PhoneGlide-1.1.2-macos-universal.zip` |
 
 `SHA256SUMS.txt` is included with every release.
 
@@ -109,7 +115,7 @@ daemon/desktop trust model is tighter.
 
 ### Release engineering
 - Version bumped to 1.1.0 across binary, Tauri shell, packaging, docs, and
-  workflows (1.1.1 is a patch release on top).
+  workflows (1.1.2 is a patch release on top).
 - Roadmap updated with shipped reconnect/quality work and a tracked
   [audit action plan](docs/ACTION_PLAN.md).
 - Windows portable instructions corrected to `PhoneGlide Desktop.exe`; macOS
@@ -117,10 +123,10 @@ daemon/desktop trust model is tighter.
 
 ## Install in one minute
 
-- **Linux:** `sudo apt install ./PhoneGlide-1.1.1-linux-amd64.deb` (Ubuntu
+- **Linux:** `sudo apt install ./PhoneGlide-1.1.2-linux-amd64.deb` (Ubuntu
   24.04+/Debian 13+ with WebKitGTK 4.1), or extract the tarball and run
   `./install.sh` for a user-local install.
-- **Windows:** run `PhoneGlide-1.1.1-windows-amd64-setup.exe` (per-user, no
+- **Windows:** run `PhoneGlide-1.1.2-windows-amd64-setup.exe` (per-user, no
   admin rights needed), or extract the portable zip and run
   `PhoneGlide Desktop.exe`.
 - **macOS:** open the DMG, drag PhoneGlide to Applications, and on first launch

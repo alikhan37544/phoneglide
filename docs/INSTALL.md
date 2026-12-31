@@ -1,4 +1,4 @@
-# PhoneGlide 1.1.1 — Install & Connection Guide
+# PhoneGlide 1.1.2 — Install & Connection Guide
 
 PhoneGlide is a local-first desktop companion for Android and iPhone. The
 desktop app starts its own local daemon on `127.0.0.1:17665`; nothing leaves
@@ -10,9 +10,9 @@ Pick the package for your computer from the GitHub Releases page:
 
 | Platform | Recommended download | Portable alternative |
 | --- | --- | --- |
-| Linux (Debian/Ubuntu/Fedora/Arch, x86_64) | `PhoneGlide-1.1.1-linux-amd64.deb` | `PhoneGlide-1.1.1-linux-amd64.tar.gz` |
-| Windows 10/11 (x64) | `PhoneGlide-1.1.1-windows-amd64-setup.exe` | `PhoneGlide-1.1.1-windows-amd64.zip` |
-| macOS 11+ (Apple Silicon + Intel) | `PhoneGlide-1.1.1-macos-universal.dmg` | `PhoneGlide-1.1.1-macos-universal.zip` |
+| Linux (Debian/Ubuntu/Fedora/Arch, x86_64) | `PhoneGlide-1.1.2-linux-amd64.deb` | `PhoneGlide-1.1.2-linux-amd64.tar.gz` |
+| Windows 10/11 (x64) | `PhoneGlide-1.1.2-windows-amd64-setup.exe` | `PhoneGlide-1.1.2-windows-amd64.zip` |
+| macOS 11+ (Apple Silicon + Intel) | `PhoneGlide-1.1.2-macos-universal.dmg` | `PhoneGlide-1.1.2-macos-universal.zip` |
 
 Each release also includes `SHA256SUMS.txt` so you can verify downloads:
 
@@ -22,7 +22,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 # macOS
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # Windows PowerShell
-Get-FileHash .\PhoneGlide-1.1.1-windows-amd64-setup.exe -Algorithm SHA256
+Get-FileHash .\PhoneGlide-1.1.2-windows-amd64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -37,8 +37,8 @@ targets Ubuntu 24.04+ / Debian 13+ (the first releases with WebKitGTK 4.1).
 **Debian / Ubuntu (recommended):**
 
 ```sh
-sudo apt install ./PhoneGlide-1.1.1-linux-amd64.deb
-# or: sudo dpkg -i PhoneGlide-1.1.1-linux-amd64.deb && sudo apt -f install
+sudo apt install ./PhoneGlide-1.1.2-linux-amd64.deb
+# or: sudo dpkg -i PhoneGlide-1.1.2-linux-amd64.deb && sudo apt -f install
 ```
 
 This installs `/usr/bin/phoneglide`, `/usr/bin/phoneglide-desktop`, the
@@ -47,8 +47,8 @@ This installs `/usr/bin/phoneglide`, `/usr/bin/phoneglide-desktop`, the
 **Portable tarball (any distro with WebKitGTK 4.1):**
 
 ```sh
-tar -xzf PhoneGlide-1.1.1-linux-amd64.tar.gz
-cd PhoneGlide-1.1.1-linux-amd64
+tar -xzf PhoneGlide-1.1.2-linux-amd64.tar.gz
+cd PhoneGlide-1.1.2-linux-amd64
 ./install.sh
 ```
 
@@ -70,14 +70,14 @@ If your distro only ships WebKitGTK 4.0, use the browser UI instead:
 
 ### Windows
 
-1. Run `PhoneGlide-1.1.1-windows-amd64-setup.exe`.
+1. Run `PhoneGlide-1.1.2-windows-amd64-setup.exe`.
 2. The installer is per-user (`%LOCALAPPDATA%\Programs\PhoneGlide`), needs no
    administrator rights, and creates Start Menu and Desktop shortcuts.
 3. If SmartScreen shows a warning for a new unsigned release, choose
    **More info → Run anyway**.
 4. Launch **PhoneGlide** from the Start Menu.
 
-**Portable zip:** extract `PhoneGlide-1.1.1-windows-amd64.zip` and run
+**Portable zip:** extract `PhoneGlide-1.1.2-windows-amd64.zip` and run
 `PhoneGlide Desktop.exe`. Keep `phoneglide.exe` in the same folder; the app starts it
 as the local daemon.
 
@@ -86,7 +86,7 @@ install the WebView2 Runtime from Microsoft.
 
 ### macOS
 
-1. Open `PhoneGlide-1.1.1-macos-universal.dmg`.
+1. Open `PhoneGlide-1.1.2-macos-universal.dmg`.
 2. Drag **PhoneGlide** into **Applications**.
 3. First launch: this build is ad-hoc signed, not notarized with an Apple
    Developer ID. On macOS 15+, if Gatekeeper blocks the first open, go to
@@ -329,7 +329,7 @@ settings or unpair the phone.
 ## 8. Verify your install
 
 ```sh
-phoneglide version     # should print 1.1.1
+phoneglide version     # should print 1.1.2
 phoneglide doctor      # checks adb, scrcpy, pymobiledevice3, usbmuxd, etc.
 phoneglide devices     # lists connected Android and iPhone devices
 ```

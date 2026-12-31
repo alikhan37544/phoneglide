@@ -1,7 +1,7 @@
 .PHONY: build test test-race vet run clean fmt dist desktop desktop-release
 
 BIN := bin/phoneglide
-VERSION ?= 1.1.1
+VERSION ?= 1.1.2
 
 build:
 	mkdir -p bin

@@ -1,4 +1,4 @@
-PhoneGlide 1.1.1 — Linux portable bundle
+PhoneGlide 1.1.2 — Linux portable bundle
 =========================================
 
 Quick install (user-local, no root):

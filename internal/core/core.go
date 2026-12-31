@@ -23,7 +23,7 @@ import (
 	"github.com/alikhan37544/phoneglide/internal/tools"
 )
 
-const Version = "1.1.1"
+const Version = "1.1.2"
 
 type Core struct {
 	cfg         *config.Config

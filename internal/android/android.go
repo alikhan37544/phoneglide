@@ -74,10 +74,15 @@ type Driver struct {
 
 	mu    sync.Mutex
 	cache map[string]cachedMeta
+
+	labelsMu sync.Mutex
+	labels   map[string]labelCacheEntry
 }
 
 func New(adb, scrcpy string) *Driver {
-	return &Driver{ADB: adb, Scrcpy: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}}
+	d := &Driver{ADB: adb, Scrcpy: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}, labels: map[string]labelCacheEntry{}}
+	d.loadLabelCache()
+	return d
 }
 
 func (d *Driver) adb(ctx context.Context, args ...string) ([]byte, error) {
@@ -371,16 +376,30 @@ func (d *Driver) LaunchApp(ctx context.Context, serial, pkg string) (string, err
 }
 
 func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App, error) {
-	args := "pm list packages"
+	args := "pm list packages -f"
 	if !all {
 		args += " -3"
 	}
 	out, err := d.shell(ctx, serial, args)
 	// Some devices print a per-user warning before the package list; keep
 	// whatever packages were returned.
-	pkgs := ParsePackages(string(out))
-	if len(pkgs) == 0 && err != nil {
+	entries := ParsePackagePaths(string(out))
+	if len(entries) == 0 && err != nil {
 		return nil, err
+	}
+	// Fallback for unusual adb builds that ignore -f.
+	if len(entries) == 0 {
+		args = "pm list packages"
+		if !all {
+			args += " -3"
+		}
+		out, err = d.shell(ctx, serial, args)
+		if len(out) == 0 && err != nil {
+			return nil, err
+		}
+		for _, pkg := range ParsePackages(string(out)) {
+			entries = append(entries, packagePath{Package: pkg})
+		}
 	}
 	systemSet := map[string]bool{}
 	if all {
@@ -390,11 +409,48 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 			}
 		}
 	}
-	apps := make([]model.App, 0, len(pkgs))
-	for _, pkg := range pkgs {
-		apps = append(apps, model.App{Package: pkg, Label: pkg, System: systemSet[pkg]})
+	labels := d.resolveLabels(ctx, serial, entries)
+	apps := make([]model.App, 0, len(entries))
+	for _, entry := range entries {
+		label := labels[entry.Package]
+		if label == "" {
+			label = entry.Package
+		}
+		apps = append(apps, model.App{Package: entry.Package, Label: label, System: systemSet[entry.Package]})
 	}
 	return apps, nil
+}
+
+type packagePath struct {
+	Path    string
+	Package string
+}
+
+// ParsePackagePaths parses `pm list packages -f` output:
+// "package:/data/app/.../base.apk=com.example.app".
+func ParsePackagePaths(output string) []packagePath {
+	seen := map[string]bool{}
+	var out []packagePath
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if !strings.HasPrefix(line, "package:") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "package:")
+		pkg := rest
+		path := ""
+		if idx := strings.LastIndex(rest, "="); idx > 0 {
+			path = strings.TrimSpace(rest[:idx])
+			pkg = strings.TrimSpace(rest[idx+1:])
+		}
+		if pkg == "" || seen[pkg] {
+			continue
+		}
+		seen[pkg] = true
+		out = append(out, packagePath{Path: path, Package: pkg})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Package < out[j].Package })
+	return out
 }
 
 // NormalizeSharedPath validates a path exposed through the file API. Only

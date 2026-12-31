@@ -1,6 +1,6 @@
 ; PhoneGlide Windows installer (NSIS, per-user install, no admin required).
 ; Built in CI with:
-;   makensis /DVERSION=1.1.1 /DOUTFILE=PhoneGlide-1.1.1-windows-amd64-setup.exe PhoneGlide.nsi
+;   makensis /DVERSION=1.1.2 /DOUTFILE=PhoneGlide-1.1.2-windows-amd64-setup.exe PhoneGlide.nsi
 ; Run from a staging directory containing PhoneGlide.exe, phoneglide.exe,
 ; README.txt, and icon.ico.
 
@@ -8,7 +8,7 @@ Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.1"
+  !define VERSION "1.1.2"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "PhoneGlide-Setup.exe"

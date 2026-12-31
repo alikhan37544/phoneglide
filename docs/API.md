@@ -79,7 +79,7 @@ Returns everything the UI needs to render:
   "devices": [],
   "sessions": [],
   "platform": "linux",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "tools": { "adb": true, "scrcpy": true, "pymobiledevice3": true, "uxplay": false, "bluetoothctl": true, "nmcli": true },
   "discovery": {
     "mdns": [ { "name": "adb-...", "type": "_adb-tls-connect._tcp", "address": "192.168.1.8:43965" } ],
@@ -95,7 +95,7 @@ ports are refreshed via mDNS on the same host.
 
 ### `GET /api/health`
 
-Returns `{"ok":true,"version":"1.1.1"}`. Requires auth.
+Returns `{"ok":true,"version":"1.1.2"}`. Requires auth.
 
 ### `GET /api/devices/{id}/screenshot`
 
