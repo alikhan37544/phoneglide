@@ -28,6 +28,7 @@ Pick a theme under **Appearance** in the sidebar; the choice is remembered per b
 
 - **Light (default)** — calm, Apple-inspired neutral surfaces, one accent, bundled Inter font.
 - **Dark** — matching dark appearance.
+- **Auto** — follows the operating system's light/dark appearance.
 - **Sticker Book** — the loud, colorful poster/sticker theme with Fredoka and Space Grotesk.
 
 ## Feature toggles

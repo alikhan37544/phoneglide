@@ -110,6 +110,7 @@ const ICONS = {
   sparkle: '<path d="M12 1.5c1.7 5.6 4.9 8.8 10.5 10.5-5.6 1.7-8.8 4.9-10.5 10.5C10.3 16.9 7.1 13.7 1.5 12 7.1 10.3 10.3 7.1 12 1.5Z" fill="currentColor" stroke="none"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>',
   moon: '<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/>',
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 
@@ -222,15 +223,30 @@ function localGet(key) { try { return localStorage.getItem(key); } catch (_) { r
 function localSet(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* ignore */ } }
 
 const THEMES = [
-  { id: 'apple', label: 'Light', icon: 'sun', title: 'Light — calm, native-feeling default' },
+  { id: 'auto', label: 'Auto', icon: 'auto', title: 'Auto — follow the system appearance' },
+  { id: 'apple', label: 'Light', icon: 'sun', title: 'Light — calm, native-feeling appearance' },
   { id: 'midnight', label: 'Dark', icon: 'moon', title: 'Dark — native-feeling dark appearance' },
   { id: 'playful', label: 'Sticker', icon: 'sparkle', title: 'Sticker Book — colorful poster theme' },
 ];
+const THEME_IDS = ['auto', 'apple', 'midnight', 'playful'];
+const RESOLVED_THEMES = ['apple', 'midnight', 'playful'];
 const THEME_META_COLORS = { apple: '#f5f5f7', midnight: '#000000', playful: '#ffd23f' };
+
+function themePreference() {
+  const stored = localGet('pg_theme');
+  return THEME_IDS.includes(stored) ? stored : 'apple';
+}
+
+function resolveTheme(pref) {
+  if (pref === 'auto') {
+    try { return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'midnight' : 'apple'; } catch (_) { return 'apple'; }
+  }
+  return RESOLVED_THEMES.includes(pref) ? pref : 'apple';
+}
 
 function currentTheme() {
   const value = document.documentElement.dataset.theme;
-  return THEMES.some(t => t.id === value) ? value : 'apple';
+  return RESOLVED_THEMES.includes(value) ? value : 'apple';
 }
 
 function isCalmTheme() {
@@ -242,28 +258,43 @@ function copy(calmText, playfulText) {
   return isCalmTheme() ? calmText : playfulText;
 }
 
-function applyTheme(id, rerender) {
-  const next = THEMES.some(t => t.id === id) ? id : 'apple';
-  document.documentElement.dataset.theme = next;
-  localSet('pg_theme', next);
+function applyTheme(pref, rerender) {
+  const nextPref = THEME_IDS.includes(pref) ? pref : 'apple';
+  const resolved = resolveTheme(nextPref);
+  const root = document.getElementById('app');
+  const main = root ? root.querySelector('.main') : null;
+  const scrollTop = main ? main.scrollTop : 0;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themePref = nextPref;
+  localSet('pg_theme', nextPref);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_META_COLORS[next] || '#f5f5f7');
-  if (rerender !== false) {
-    closeModal(true);
+  if (meta) meta.setAttribute('content', THEME_META_COLORS[resolved] || '#f5f5f7');
+  if (rerender === false) return;
+  /* Re-render in place (no boot screen, no refetch); keep scroll and focus on the switcher. */
+  if (state.data && !state.panel) {
+    renderMain();
+    const newMain = root ? root.querySelector('.main') : null;
+    if (newMain) newMain.scrollTop = scrollTop;
+    const activeBtn = root ? root.querySelector(`[data-theme-choice="${nextPref}"]`) : null;
+    if (activeBtn) { try { activeBtn.focus(); } catch (_) { /* ignore */ } }
+  } else if (state.token) {
     startView();
+  } else {
+    renderAuth('');
   }
 }
 
 function buildThemeSwitcher() {
-  const active = currentTheme();
+  const active = themePreference();
   return h('div', { class: 'theme-switch', role: 'group', 'aria-label': 'Appearance' },
     h('div', { class: 'theme-switch-label' }, 'Appearance'),
     h('div', { class: 'theme-switch-options' }, THEMES.map(t => h('button', {
       type: 'button',
       class: `theme-option${active === t.id ? ' is-active' : ''}`,
       'aria-pressed': active === t.id ? 'true' : 'false',
+      'data-theme-choice': t.id,
       title: t.title,
-      onclick: () => { if (currentTheme() !== t.id) applyTheme(t.id, true); },
+      onclick: () => { if (themePreference() !== t.id) applyTheme(t.id, true); },
     }, icon(t.icon), h('span', null, t.label))))
   );
 }
@@ -358,6 +389,17 @@ function formatBytes(n) {
   return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
 }
 
+function formatModifiedDate(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (!isCalmTheme()) return text;
+  const d = new Date(text.replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return text;
+  try {
+    return d.toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch (_) { return text; }
+}
+
 function formatWhen(iso) {
   if (!iso || typeof iso !== 'string') return '';
   if (iso.indexOf('0001-01-01') === 0) return '';
@@ -372,7 +414,10 @@ function deviceName(dev) {
 }
 
 function humanizePackage(pkg) {
-  const raw = String(pkg || '').split('.').filter(Boolean).pop() || String(pkg || 'App');
+  const segments = String(pkg || '').split('.').filter(Boolean);
+  const generic = new Set(['com', 'org', 'net', 'io', 'app', 'apps', 'application', 'android', 'mobile', 'client', 'gms', 'hrx', 'flutter', 'standby', 'ios', 'www', 'co', 'in', 'me', 'dev', 'tv', 'pro', 'plus', 'free', 'lite', 'ai', 'br', 'uk', 'de', 'fr', 'jp', 'cn', 'ru', 'us', 'au', 'ca', 'sg', 'id', 'pk', 'ch']);
+  const meaningful = segments.filter(seg => !generic.has(seg.toLowerCase()));
+  const raw = meaningful[0] || segments[segments.length - 1] || String(pkg || 'App');
   const words = raw.replace(/[_\-.]+/g, ' ').trim();
   return words.replace(/\b[a-z]/g, c => c.toUpperCase()) || 'App';
 }
@@ -611,6 +656,11 @@ function init() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && document.querySelector('.modal-overlay')) closeModal();
   });
+  try {
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = () => { if (themePreference() === 'auto') applyTheme('auto', true); };
+    if (scheme.addEventListener) scheme.addEventListener('change', onSchemeChange);
+  } catch (_) { /* matchMedia unavailable */ }
   window.addEventListener('beforeunload', stopTimers);
 
   if (!state.token) { renderAuth(''); return; }
@@ -876,11 +926,15 @@ function buildSidebar(devices, selected) {
   });
   const scrcpyVersion = typeof tools.scrcpy_version === 'string' ? tools.scrcpy_version.split(/\s+/).slice(0, 2).join(' ') : '';
   const metaBits = [data.platform, data.version ? 'v' + data.version : ''].filter(Boolean).join(' · ');
+  const missingTools = toolKeys.filter(k => !tools[k]);
+  const toolSummary = h('div', { class: 'tool-summary', title: missingTools.length ? `Missing: ${missingTools.map(k => TOOL_LABELS[k] || k).join(', ')}` : '' },
+    missingTools.length ? `${missingTools.length} tool${missingTools.length === 1 ? '' : 's'} missing` : 'All tools ready');
   const toolsCard = h('section', { class: 'side-card tools-card', 'aria-label': 'Tool status' },
     h('div', { class: 'side-card-head' },
       h('span', { class: 'side-card-title' }, h('span', { class: 'icon-block yellow' }, icon('tools')), h('span', null, copy('System status', 'Toolbox'))),
       metaBits ? h('span', { class: 'side-card-meta' }, metaBits) : null
     ),
+    toolSummary,
     toolKeys.length
       ? h('div', { class: 'tool-grid' }, toolKeys.map(k => {
         const ok = Boolean(tools[k]);
@@ -978,7 +1032,7 @@ function buildMain(selected, devices, sessions, data) {
     children.push(buildDeviceHeader(selected));
     children.push(buildSessionsSection(selected, sessions, devices));
   }
-  return h('main', { class: 'main', id: 'main' }, children);
+  return h('main', { class: 'main', id: 'main', tabindex: '-1' }, children);
 }
 
 function buildEmptyState(devices, data) {
@@ -1096,7 +1150,8 @@ function buildDeviceHeader(dev) {
   const isWireless = dev.transport === 'wifi' || dev.transport === 'bluetooth';
   const batteryKnown = typeof dev.battery === 'number' && dev.battery >= 0;
   const transport = dev.transport || 'unknown';
-  const subtitle = [dev.model, dev.os, isCalmTheme() ? '' : (dev.driver ? `${dev.driver} driver` : '')].filter(Boolean).join(' · ');
+  const modelPart = dev.model && dev.model !== dev.name ? dev.model : '';
+  const subtitle = [modelPart, dev.os, isCalmTheme() ? '' : (dev.driver ? `${dev.driver} driver` : '')].filter(Boolean).join(' · ');
   const notes = Array.isArray(caps.notes) ? caps.notes.filter(n => typeof n === 'string' && n.trim()) : [];
 
   const mirrorBtn = h('button', {
@@ -1175,8 +1230,8 @@ function buildDeviceHeader(dev) {
       ),
       h('div', { class: 'hero-meta' },
         batteryKnown ? batteryGauge(dev.battery) : null,
-        dev.serial ? h('span', { class: 'hero-chip mono', title: 'Serial' }, icon('phone'), h('span', null, `serial ${dev.serial}`)) : null,
-        dev.address ? h('span', { class: 'hero-chip mono', title: 'Address' }, icon('link'), h('span', null, String(dev.address))) : null
+        dev.address ? h('span', { class: 'hero-chip mono', title: 'Address' }, icon('link'), h('span', null, String(dev.address))) : null,
+        (dev.serial && !(isCalmTheme() && dev.serial === dev.address)) ? h('span', { class: 'hero-chip mono', title: 'Serial' }, icon('phone'), h('span', null, `serial ${dev.serial}`)) : null
       )
     ),
     h('div', { class: 'hero-bottom' },
@@ -1518,14 +1573,27 @@ function openModal(opts) {
     ),
     bodyEl
   );
+  const dismissOnBackdrop = opts.dismissOnBackdrop !== false;
   const overlay = h('div', {
     class: 'modal-overlay',
-    onmousedown: (e) => { if (e.target === overlay) closeModal(); },
+    onmousedown: (e) => { if (dismissOnBackdrop && e.target === overlay) closeModal(); },
   }, dialog);
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const focusables = Array.from(dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .filter(el => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
 
   state.lastFocus = document.activeElement;
   state.modalCleanup = typeof opts.onClose === 'function' ? opts.onClose : null;
   root.replaceChildren(overlay);
+  const appRoot = document.getElementById('app');
+  if (appRoot && 'inert' in appRoot) appRoot.inert = true;
   document.body.classList.add('modal-open');
   setTimeout(() => {
     if (!dialog.isConnected) return;
@@ -1543,6 +1611,8 @@ function closeModal(immediate) {
   if (cleanup) { try { cleanup(); } catch (_) { /* ignore */ } }
   const overlay = root.firstElementChild;
   document.body.classList.remove('modal-open');
+  const appRoot = document.getElementById('app');
+  if (appRoot && 'inert' in appRoot) appRoot.inert = false;
   if (!overlay) { state.lastFocus = null; return; }
   const focusTarget = state.lastFocus;
   state.lastFocus = null;
@@ -1759,20 +1829,21 @@ function openWirelessModal(initialTab, prefillAddress) {
 /* ---------------------------- Bluetooth ---------------------------- */
 
 const FEATURE_DEFS = [
-  ['mirror', 'Mirroring', 'Allow mirror sessions (phone mirror, app windows, desktop, iOS mirror).'],
-  ['control', 'Remote control', 'Send keyboard and pointer input. Off = watch-only Android mirror.'],
-  ['multi_window', 'Multi-window app mode', 'Android apps on independent virtual displays, each in its own window.'],
-  ['virtual_display', 'Virtual displays', 'Create Android desktop-mode virtual display windows.'],
-  ['apps', 'Apps', 'App drawer, app launching, and the iOS CoreDevice app list.'],
-  ['files', 'Files', 'Browse, upload, download, and delete files on the phone.'],
-  ['clipboard', 'Clipboard', 'Clipboard read/write (iOS 27+ CoreDevice).'],
-  ['audio', 'Audio', 'Forward phone audio to the computer. Off forces muted sessions.'],
-  ['screenshots', 'Screenshots', 'Capture device screenshots.'],
-  ['wireless', 'Wireless connections', 'Direct wireless debugging, pairing, and Bluetooth-to-ADB bootstrap.'],
-  ['bluetooth', 'Bluetooth', 'Bluetooth scanning, pairing, and PAN/hotspot bootstrap.'],
-  ['ios_coredevice', 'iOS CoreDevice', 'iOS 27+ mirror, control, apps, clipboard, and screenshots (Developer Mode + DDI).'],
-  ['airplay', 'AirPlay fallback', 'Passive UxPlay mirroring for older iPhones (no remote control).'],
+  ['mirror', 'Mirroring', 'Start phone mirror sessions, app windows, desktop displays, and iOS mirroring.', 'Screen & input'],
+  ['control', 'Remote control', 'Send keyboard and pointer input. When off, Android mirror windows are watch-only.', 'Screen & input'],
+  ['multi_window', 'Multi-window apps', 'Open each Android app on its own virtual display in its own window.', 'Screen & input'],
+  ['virtual_display', 'Desktop displays', 'Create Android desktop-mode virtual display windows.', 'Screen & input'],
+  ['screenshots', 'Screenshots', 'Capture screenshots from connected phones.', 'Screen & input'],
+  ['apps', 'App launching', 'Show installed apps and launch them on the phone or in app windows.', 'Apps & files'],
+  ['files', 'File access', 'Browse, upload, download, and delete files on the phone.', 'Apps & files'],
+  ['clipboard', 'Clipboard sync', 'Read and write the clipboard on iOS 27+ devices using CoreDevice.', 'Sharing'],
+  ['audio', 'Audio forwarding', 'Play phone audio on the computer. When off, new sessions start muted.', 'Sharing'],
+  ['wireless', 'Wireless connections', 'Pair and connect over Wi-Fi, including Bluetooth-assisted setup.', 'Connections'],
+  ['bluetooth', 'Bluetooth setup', 'Scan and pair nearby Bluetooth devices and join a phone hotspot/PAN.', 'Connections'],
+  ['ios_coredevice', 'iPhone CoreDevice', 'Mirror, control, list apps, sync clipboard, and take screenshots on iOS 27+ (Developer Mode + DDI).', 'iPhone'],
+  ['airplay', 'AirPlay fallback', 'Passive screen mirroring for older iPhones using UxPlay. No remote control.', 'iPhone'],
 ];
+const FEATURE_GROUPS = ['Screen & input', 'Apps & files', 'Sharing', 'Connections', 'iPhone'];
 
 async function openFeaturesModal() {
   let features = null;
@@ -1785,29 +1856,43 @@ async function openFeaturesModal() {
   }
   const modal = openModal({
     title: 'Features',
-    subtitle: 'Turn capabilities on or off. Disabled features disappear from every device and are rejected by the daemon.',
+    subtitle: 'Choose which capabilities are available on this computer. Changes apply to every connected device.',
     className: 'modal-wide features-modal',
+    dismissOnBackdrop: false,
   });
   if (!modal) return;
   const errorEl = h('div', { class: 'form-error', role: 'alert' });
   const inputs = {};
-  const rows = FEATURE_DEFS.map(([key, label, desc]) => {
-    const input = h('input', { type: 'checkbox', id: 'feature-' + key, checked: features[key] !== false });
-    inputs[key] = input;
-    return h('label', { class: 'feature-row', for: 'feature-' + key },
-      input,
-      h('span', { class: 'feature-copy' },
-        h('span', { class: 'feature-row-title' }, label),
-        h('span', { class: 'feature-row-desc' }, desc)
-      )
+  const groups = FEATURE_GROUPS.map(groupName => {
+    const rows = FEATURE_DEFS.filter(def => def[3] === groupName).map(([key, label, desc]) => {
+      const input = h('input', { type: 'checkbox', id: 'feature-' + key, checked: features[key] !== false });
+      inputs[key] = input;
+      return h('label', { class: 'feature-row', for: 'feature-' + key },
+        input,
+        h('span', { class: 'feature-copy' },
+          h('span', { class: 'feature-row-title' }, label),
+          h('span', { class: 'feature-row-desc' }, desc)
+        )
+      );
+    });
+    return h('div', { class: 'feature-group' },
+      h('div', { class: 'feature-group-title' }, groupName),
+      rows
     );
   });
   const cancelBtn = h('button', { type: 'button', class: 'btn btn-paper', onclick: () => closeModal() }, h('span', null, 'Cancel'));
-  const saveBtn = h('button', { type: 'button', class: 'btn btn-coral' }, icon('check'), h('span', null, 'Save features'));
+  const saveBtn = h('button', { type: 'button', class: 'btn btn-coral' }, icon('check'), h('span', null, 'Save'));
   saveBtn.addEventListener('click', async () => {
     errorEl.textContent = '';
     const updates = {};
     for (const key of Object.keys(inputs)) updates[key] = inputs[key].checked;
+    const activeSessions = ((state.data && state.data.sessions) || []).filter(s => s.state === 'running' || s.state === 'starting');
+    const gating = ['mirror', 'multi_window', 'virtual_display', 'ios_coredevice', 'airplay'];
+    const turningOffGating = gating.some(k => updates[k] === false && features[k] !== false);
+    if (activeSessions.length && turningOffGating) {
+      const ok = window.confirm('Some sessions are currently open. Turning these features off prevents new sessions; existing windows stay open until you stop them.\n\nContinue?');
+      if (!ok) return;
+    }
     setButtonBusy(saveBtn, 'Saving…');
     try {
       await api('/api/settings', { method: 'PATCH', body: { features: updates } });
@@ -1815,13 +1900,13 @@ async function openFeaturesModal() {
       await forceRefresh(false);
       closeModal();
     } catch (e) {
-      resetButton(saveBtn, 'check', 'Save features');
+      resetButton(saveBtn, 'check', 'Save');
       if (e && e.status === 401) return;
       errorEl.textContent = (e && e.message) || 'Could not save features.';
     }
   });
   modal.bodyEl.replaceChildren(
-    h('div', { class: 'feature-list' }, rows),
+    h('div', { class: 'feature-list' }, groups),
     errorEl,
     h('div', { class: 'modal-actions feature-actions' }, cancelBtn, saveBtn)
   );
@@ -2139,7 +2224,10 @@ function setupAppsPanel() {
       h('div', null,
         h('div', { class: 'eyebrow' }, copy('APPLICATIONS', 'BOARDING PASS · EVERY APP GETS A WINDOW')),
         h('h1', { class: 'panel-hero-title' }, copy('Apps', ['App ', h('span', { class: 'hl hl-yellow' }, 'drawer')])),
-        h('p', { class: 'panel-hero-sub' }, 'Search installed apps and launch any of them in its own desktop window (Android 10+ with scrcpy 5.x).')
+        h('p', { class: 'panel-hero-sub' }, copy(
+          'Search installed apps and open them on the phone or in their own windows.',
+          'Search installed apps and launch any of them in its own desktop window (Android 10+ with scrcpy 5.x).'
+        ))
       )
     ),
     noticeSlot,
@@ -2152,7 +2240,7 @@ function setupAppsPanel() {
   );
 
   const shell = h('div', { class: 'panel-root panel-apps' },
-    buildPanelHeader('App drawer', 'grid', [chipSlot, refreshBtn]),
+    buildPanelHeader(copy('Apps', 'App drawer'), 'grid', [chipSlot, refreshBtn]),
     body
   );
   root.replaceChildren(shell);
@@ -2170,7 +2258,7 @@ function setupAppsPanel() {
 
   function renderHeader() {
     chipSlot.replaceChildren(deviceChip(ui.device, deviceId));
-    document.title = `App drawer · ${ui.device ? deviceName(ui.device) : deviceId} — PhoneGlide`;
+    document.title = `${copy('Apps', 'App drawer')} · ${ui.device ? deviceName(ui.device) : deviceId} — PhoneGlide`;
   }
 
   function renderNotice() {
@@ -2211,8 +2299,8 @@ function setupAppsPanel() {
       return;
     }
     const q = ui.search.trim().toLowerCase();
-    const filtered = ui.apps.filter(a => !q || a.label.toLowerCase().indexOf(q) !== -1 || a.package.toLowerCase().indexOf(q) !== -1);
-    filtered.sort((a, b) => (Number(a.system) - Number(b.system)) || a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+    const filtered = ui.apps.filter(a => !q || appTitle(a).toLowerCase().indexOf(q) !== -1 || String(a.label || '').toLowerCase().indexOf(q) !== -1 || a.package.toLowerCase().indexOf(q) !== -1);
+    filtered.sort((a, b) => (Number(a.system) - Number(b.system)) || appTitle(a).localeCompare(appTitle(b), undefined, { sensitivity: 'base' }));
     countEl.textContent = `${filtered.length} of ${ui.apps.length} app${ui.apps.length === 1 ? '' : 's'}`;
 
     if (!filtered.length) {
@@ -2239,7 +2327,17 @@ function setupAppsPanel() {
       const initial = (title || '?').trim().charAt(0).toUpperCase() || '?';
       const tone = toneForPackage(app.package);
       const dark = DARK_TONES.has(tone);
-      const tile = h('div', { class: `app-row app-tile tile-${tone}${dark ? ' tile-dark' : ''}${disabled && !launching ? ' is-disabled' : ''}`, role: 'listitem' },
+      const tile = h('div', {
+        class: `app-row app-tile tile-${tone}${dark ? ' tile-dark' : ''}${disabled && !launching ? ' is-disabled' : ''}`,
+        role: canOpen ? 'button' : 'listitem',
+        tabindex: canOpen && !disabled ? '0' : null,
+        title: canOpen ? reason : null,
+        onclick: () => { if (canOpen && !disabled) openApp(app); },
+        onkeydown: (e) => {
+          if (!canOpen || disabled) return;
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openApp(app); }
+        },
+      },
         h('div', { class: 'app-tile-top' },
           h('div', { class: 'app-glyph', 'aria-hidden': 'true' }, initial),
           app.system ? h('span', { class: 'badge badge-sys' }, 'system') : null
@@ -2254,7 +2352,7 @@ function setupAppsPanel() {
           type: 'button', class: 'btn btn-paper app-open-btn',
           disabled, title: reason,
           'aria-label': isIOS ? `${launching ? 'Launching' : 'Launch'} ${title} on the iPhone` : `${launching ? 'Opening' : 'Open'} ${title} in a new window`,
-          onclick: () => openApp(app),
+          onclick: (e) => { e.stopPropagation(); openApp(app); },
         }, launching ? spinner() : icon(isIOS ? 'cast' : 'external'), h('span', null, isIOS ? (launching ? 'Launching…' : 'Open on iPhone') : (launching ? 'Opening…' : copy('Open', 'Open window'))))
       );
       tile.style.setProperty('--i', String(Math.min(idx, 12)));
@@ -2493,14 +2591,16 @@ function setupFilesPanel() {
 
   function renderCrumbs() {
     const crumbs = breadcrumbsFor(ui.path || '/sdcard');
-    const nodes = [h('span', { class: 'crumb-slash', 'aria-hidden': 'true' }, '/')];
+    const calm = isCalmTheme();
+    const nodes = calm ? [] : [h('span', { class: 'crumb-slash', 'aria-hidden': 'true' }, '/')];
     crumbs.forEach((c, i) => {
       if (i > 0) nodes.push(icon('chevron-right', 'crumb-sep'));
-      if (i === crumbs.length - 1) nodes.push(h('span', { class: 'crumb current', 'aria-current': 'page' }, c.label));
+      const label = (calm && i === 0) ? 'Internal Storage' : c.label;
+      if (i === crumbs.length - 1) nodes.push(h('span', { class: 'crumb current', 'aria-current': 'page' }, label));
       else nodes.push(h('button', {
         type: 'button', class: 'crumb', title: `Open ${c.path}`,
         onclick: () => { if (!ui.loading && !ui.uploading) loadDir(c.path); },
-      }, c.label));
+      }, label));
     });
     crumbsEl.replaceChildren(...nodes);
   }
@@ -2696,7 +2796,7 @@ function setupFilesPanel() {
       const deleting = ui.deleting.has(entry.path);
       const locked = Boolean(ui.uploading) || ui.loading;
       const subParts = [];
-      if (entry.modified) subParts.push(String(entry.modified));
+      if (entry.modified) subParts.push(formatModifiedDate(entry.modified));
       if (!isDir) subParts.push(formatBytes(entry.size));
       const mainNode = isDir
         ? h('button', {
@@ -2721,7 +2821,7 @@ function setupFilesPanel() {
         mainNode,
         h('div', { class: 'file-actions' },
           isDir
-            ? h('span', { class: 'file-size-pill' }, formatBytes(entry.size))
+            ? null
             : h('a', {
               class: 'icon-btn', href: downloadHref, download: entry.name,
               title: `Download ${entry.name}`, 'aria-label': `Download ${entry.name}`,

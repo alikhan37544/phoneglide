@@ -13,14 +13,20 @@
   <script>
     (function () {
       try {
-        var t = localStorage.getItem('pg_theme');
-        if (t === 'apple' || t === 'midnight' || t === 'playful') document.documentElement.dataset.theme = t;
+        var pref = localStorage.getItem('pg_theme') || 'apple';
+        var resolved = pref;
+        if (pref === 'auto') {
+          resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'midnight' : 'apple';
+        }
+        if (resolved !== 'apple' && resolved !== 'midnight' && resolved !== 'playful') resolved = 'apple';
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = pref;
       } catch (e) { /* storage unavailable: default theme */ }
     })();
   </script>
 </head>
 <body>
-  <a class="skip-link" href="#app">Skip to content</a>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="bg-blobs" aria-hidden="true">
     <span class="blob blob-coral"></span>
     <span class="blob blob-sky"></span>
