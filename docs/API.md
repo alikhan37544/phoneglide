@@ -1,0 +1,230 @@
+# PhoneGlide HTTP API
+
+Base URL: `http://127.0.0.1:8765`
+
+Every `/api/*` request requires the token from `<config>/phoneglide/token` (or the `token` query parameter used by `phoneglide serve --open`), either as:
+
+- `X-PhoneGlide-Token: <token>` header (preferred), or
+- `?token=<token>` query parameter (for initial browser bootstrap and file downloads).
+
+Unless noted, responses are `application/json`. Errors are `{"error":"human readable message"}` with a non-2xx status.
+
+Device IDs are stable strings of the form `android:<serial>` or `ios:<udid>`. They may contain `:` and `.`; URL-encode them in paths.
+
+## Data shapes
+
+```jsonc
+// Device
+{
+  "id": "android:192.168.1.8:43965",
+  "driver": "android",
+  "name": "vivo X200T",
+  "model": "V2561",
+  "os": "Android 17",
+  "serial": "192.168.1.8:43965",
+  "transport": "wifi",            // usb | wifi | bluetooth | unknown
+  "address": "192.168.1.8:43965",
+  "state": "online",             // online | offline | unauthorized | pairing | error
+  "battery": 84,                  // -1 if unknown
+  "capabilities": {
+    "mirror": true,
+    "control": true,
+    "multi_window": true,
+    "virtual_display": true,
+    "apps": true,
+    "files": true,
+    "clipboard": true,
+    "audio": true,
+    "wireless": true,
+    "bluetooth": true,
+    "screenshot": false,
+    "notes": ["Virtual displays require Android 10+"]
+  }
+}
+
+// Session
+{
+  "id": "s-1a2b3c",
+  "device_id": "android:192.168.1.8:43965",
+  "driver": "android",
+  "kind": "app",                 // mirror | app | desktop | ios-mirror | airplay
+  "title": "PhoneGlide — Firefox",
+  "package": "org.mozilla.firefox",
+  "state": "running",            // starting | running | exited | error
+  "pid": 4242,
+  "url": "",                     // non-empty for web viewer sessions (ios-mirror)
+  "port": 0,
+  "error": "",
+  "created_at": "2026-12-31T14:30:00Z",
+  "ended_at": "0001-01-01T00:00:00Z"
+}
+
+// App
+{ "package": "org.mozilla.firefox", "label": "Firefox", "system": false } // label may equal package
+```
+
+## State
+
+### `GET /api/state`
+
+Returns everything the UI needs to render:
+
+```json
+{
+  "devices": [],
+  "sessions": [],
+  "platform": "linux",
+  "version": "0.1.0",
+  "tools": { "adb": true, "scrcpy": true, "pymobiledevice3": true, "uxplay": false, "bluetoothctl": true, "nmcli": true },
+  "discovery": {
+    "mdns": [ { "name": "adb-...", "type": "_adb-tls-connect._tcp", "address": "192.168.1.8:43965" } ],
+    "mdns_error": ""
+  }
+}
+```
+
+### `POST /api/refresh`
+
+Forces device rediscovery and returns the same shape as `/api/state`.
+
+## Devices
+
+### `GET /api/devices/{id}`
+
+Returns a single `Device` plus `"detail"` with driver-specific key/values.
+
+### `GET /api/devices/{id}/apps`
+
+Returns `{"apps": [App...]}`. Android lists third-party packages plus optional `?all=1` for system apps.
+
+### `POST /api/devices/{id}/sessions` — preferred alias for launching a session
+
+Body is the same as `POST /api/sessions`.
+
+### `GET /api/devices/{id}/files?path=/sdcard`
+
+Returns:
+
+```json
+{
+  "path": "/sdcard",
+  "entries": [
+    { "name": "Download", "path": "/sdcard/Download", "is_dir": true, "size": 4096, "modified": "2026-12-31 12:00" }
+  ]
+}
+```
+
+Requires `capabilities.files`. Currently Android only.
+
+### `PUT /api/devices/{id}/files?path=/sdcard/Download&name=photo.jpg`
+
+Raw request body is the file contents. Returns `{"ok":true,"path":"/sdcard/Download/photo.jpg","bytes":1234}`. Max body 2 GiB.
+
+### `GET /api/devices/{id}/files/download?path=/sdcard/Download/photo.jpg`
+
+Returns raw file bytes with `Content-Disposition: attachment`.
+
+### `DELETE /api/devices/{id}/files?path=/sdcard/Download/photo.jpg`
+
+Deletes a file/directory on the device.
+
+### `GET /api/devices/{id}/clipboard`
+
+Returns `{"text":"..."}`. Android only.
+
+### `POST /api/devices/{id}/clipboard`
+
+Body `{"text":"..."}`. Sets device clipboard.
+
+## Connections
+
+### `POST /api/connect`
+
+Body `{"driver":"android","address":"192.168.1.8:43965"}`. Connects to an address (Android ADB wireless). Returns `{"ok":true,"message":"connected to 192.168.1.8:43965"}`. Errors are non-2xx.
+
+### `POST /api/disconnect`
+
+Body `{"device_id":"android:192.168.1.8:43965"}`. Disconnects wireless ADB or stops driver connection. Does not stop sessions automatically.
+
+### `POST /api/pair/wireless`
+
+Body `{"host":"192.168.1.8","port":"37123","code":"123456"}`.
+
+Calls `adb pair host:port code`. On success, waits briefly for the matching `_adb-tls-connect._tcp` mDNS service and connects to it. Returns `{"ok":true,"message":"...","paired":"...","connected":"..."}`.
+
+## Sessions
+
+### `POST /api/sessions`
+
+Body:
+
+```json
+{
+  "device_id": "android:192.168.1.8:43965",
+  "kind": "mirror",          // mirror | app | desktop | ios-mirror | airplay
+  "package": "org.mozilla.firefox",  // required for kind=app
+  "title": "Firefox",        // optional; daemon prefixes "PhoneGlide — "
+  "width": 1280,             // app/desktop virtual display
+  "height": 900,
+  "dpi": 160,
+  "options": {
+    "no_audio": false,
+    "turn_screen_off": false,
+    "stay_awake": true,
+    "always_on_top": false,
+    "max_size": 0,
+    "bit_rate": "",
+    "fullscreen": false
+  }
+}
+```
+
+Rules:
+
+- `mirror`: Android `scrcpy` mirror of the main display; iOS uses `ios-mirror` automatically when driver is ios.
+- `app`: Android only; launches the package on a new flex virtual display inside its own scrcpy window. Requires `multi_window`.
+- `desktop`: Android only; opens a new flex virtual display window.
+- `ios-mirror`: iOS 27+; starts `pymobiledevice3 developer core-device display serve-web` on a free local port. Returns a session with `url` (e.g. `http://127.0.0.1:18080/`). The UI opens it in a new window.
+- `airplay`: iOS fallback; starts `uxplay`.
+
+Returns the created `Session` with status 201.
+
+### `GET /api/sessions`
+
+Returns `{"sessions":[...]}`.
+
+### `GET /api/sessions/{id}`
+
+Returns one `Session`.
+
+### `DELETE /api/sessions/{id}`
+
+Stops the session and its process. Returns `{"ok":true}`.
+
+## Bluetooth (Linux/BlueZ + NetworkManager)
+
+### `GET /api/bt/status`
+
+```json
+{
+  "available": true,
+  "powered": true,
+  "address": "F4:28:9D:62:BF:20",
+  "name": "archlinux",
+  "devices": [ { "address": "AA:BB:CC:DD:EE:FF", "name": "vivo X200T", "paired": true, "connected": false } ],
+  "pan": [ { "name": "phone-hotspot", "device": "bnep0", "state": "activated" } ],
+  "error": ""
+}
+```
+
+### `POST /api/bt/scan`
+
+Body `{"seconds":8}` (clamped 3–20). Returns the status shape after scanning.
+
+### `POST /api/bt/pair`
+
+Body `{"address":"AA:BB:CC:DD:EE:FF"}`. Pairs with the device via `bluetoothctl` and trusts it. Devices may show a confirmation prompt.
+
+### `POST /api/bt/connect`
+
+Body `{"address":"AA:BB:CC:DD:EE:FF", "port":5555}`. Connects to the phone's Bluetooth PAN/tethering network (via NetworkManager if available), finds the phone/gateway address, then attempts ADB wireless connect on `port` (default 5555). Also updates the cached ADB endpoint. Returns `{"ok":true,"message":"...","address":"192.168.x.x:5555"}`.

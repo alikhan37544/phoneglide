@@ -1,0 +1,92 @@
+# PhoneGlide
+
+**One desktop, every phone.**
+
+PhoneGlide is a local-first desktop companion for Android and iOS. It mirrors phones, opens each Android app in its own desktop window, manages files and apps, and discovers devices over USB, Wi-Fi, or Bluetooth-assisted setup.
+
+No cloud account is required. The daemon listens only on localhost and authenticates its local API with a per-user token.
+
+> Status: early MVP. Android is the primary working path. iOS mirroring targets iOS 27+ through Apple's CoreDevice developer services and is experimental. iPhones on older iOS versions can use the optional AirPlay fallback.
+
+## Features
+
+- **Multiple independent windows** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`).
+- **Any Android phone** — USB or wireless ADB; no vendor account or vendor protocol.
+- **iOS 27+ mirroring and control** — via `pymobiledevice3` CoreDevice `serve-web` (Developer Mode + Developer Disk Image required).
+- **Cross-platform host** — the Go daemon and browser UI run on Linux, Windows, and macOS. `scrcpy`, `adb`, and the iOS tools are external runtime dependencies.
+- **Connections**
+  - USB (ADB / usbmuxd)
+  - Wireless debugging over the same Wi-Fi (mDNS discovery, pairing code, `adb connect`)
+  - Bluetooth-assisted bootstrap for the phone's Bluetooth hotspot/tethering (Linux/BlueZ + NetworkManager)
+- **Device tools** — app drawer, launch app in its own window, file browser and transfer, clipboard commands, screenshots.
+- **Local web UI** — open as many workspace panels as you like; native mirroring/app windows are spawned by the daemon.
+- **CLI and HTTP API** — scriptable from the terminal.
+
+## Quick start
+
+Requirements on the host:
+
+- Go 1.23+ to build
+- `adb` and `scrcpy` 5.x (Android)
+- Optional: `pymobiledevice3` (iOS 27+ mirroring), `usbmuxd`/`libimobiledevice` (iOS discovery and files), `uxplay` (AirPlay fallback), `qrencode` (QR pairing)
+- A graphical session for native mirror windows
+
+```sh
+make build
+./bin/phoneglide doctor
+./bin/phoneglide serve --open
+```
+
+Then open <http://127.0.0.1:8765>. The tokenized URL opens automatically from `--open`.
+
+CLI examples:
+
+```sh
+phoneglide devices
+phoneglide mirror android:192.168.1.8:43965
+phoneglide app android:192.168.1.8:43965 org.mozilla.firefox
+phoneglide apps android:192.168.1.8:43965
+phoneglide connect-wifi 192.168.1.8:43965
+phoneglide pair-wifi 192.168.1.8:37123 123456
+phoneglide bt status
+phoneglide sessions
+```
+
+## Android setup
+
+1. Enable **Developer options → USB debugging**.
+2. Connect by USB and accept the RSA prompt on the phone.
+3. For wireless: enable **Wireless debugging**, then use the UI or `phoneglide pair-wifi` with the pairing IP/port and six-digit code. Devices already advertising `_adb-tls-connect._tcp` can be connected directly.
+4. `scrcpy` 5.x must be installed on the host path. The daemon pushes the matching scrcpy server automatically.
+
+Virtual displays/app windows need Android 10+; audio forwarding needs Android 11+. Some OEMs (Xiaomi/HyperOS, vivo/OriginOS) require extra per-app or security toggles for USB debugging input control.
+
+## iOS setup
+
+- Discovery, device info, and basic files use `usbmuxd`/libimobiledevice (`idevice_id`, `ideviceinfo`, `idevicebackup2`, `ifuse`).
+- Mirroring + control on **iOS 27+** requires:
+  - `pymobiledevice3` installed on the host
+  - Developer Mode enabled on the phone
+  - a matching Developer Disk Image mounted (`pymobiledevice3 mounter auto-mount`)
+  - trusted USB connection for reliable performance
+- AirPlay fallback for older iPhones requires `uxplay`; it is passive (no remote control) and cannot show DRM video.
+- Notifications, SMS/iMessage reading, and persistent background sync are not possible for third-party iOS apps. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Development
+
+```sh
+make test
+make build
+make run
+```
+
+See:
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/API.md](docs/API.md)
+- [docs/ROADMAP.md](docs/ROADMAP.md)
+- [docs/TESTING.md](docs/TESTING.md)
+
+## License
+
+MIT. Third-party tools remain under their own licenses. PhoneGlide does not redistribute scrcpy, Apple Developer Disk Images, or vendor software.
