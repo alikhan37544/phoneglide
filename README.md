@@ -12,7 +12,7 @@ No cloud account is required. The daemon listens only on localhost and authentic
 
 - **Multiple independent windows** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`).
 - **Any Android phone** — USB or wireless ADB; no vendor account or vendor protocol.
-- **iOS 27+ mirroring and control** — via `pymobiledevice3` CoreDevice `serve-web` (Developer Mode + Developer Disk Image required).
+- **iOS 27+ mirroring and control** — via Apple CoreDevice (Developer Mode + Developer Disk Image required). Default **Native decode** uses `pymobiledevice3 serve-vnc` + PhoneGlide's built-in viewer (server-side HEVC via libav/VideoToolbox), so it works in every browser on Linux, Windows, and macOS. Optional **Browser HEVC (WebCodecs)** uses `pymobiledevice3 serve-web`. Pick the decoder in **Features → iPhone mirror decoder**.
 - **Cross-platform host** — the Go daemon and browser UI run on Linux, Windows, and macOS. `scrcpy`, `adb`, and the iOS tools are external runtime dependencies.
 - **Connections**
   - USB (ADB / usbmuxd)
@@ -91,7 +91,8 @@ Virtual displays/app windows need Android 10+; audio forwarding needs Android 11
   - `pymobiledevice3` installed on the host
   - Developer Mode enabled on the phone
   - a matching Developer Disk Image mounted (`pymobiledevice3 mounter auto-mount`)
-  - trusted USB connection for reliable performance
+  - trusted USB connection for reliable performance (wireless CoreDevice works when the host can reach the iPhone over Wi-Fi/RemotePairing)
+  - **Decoder option**: Native (default; works everywhere, automatic landscape/portrait rotation), Browser HEVC (WebCodecs; needs a browser with HEVC support), or Auto (HEVC on macOS, Native elsewhere)
 - AirPlay fallback for older iPhones requires `uxplay`; it is passive (no remote control) and cannot show DRM video.
 - Notifications, SMS/iMessage reading, and persistent background sync are not possible for third-party iOS apps. See [docs/ROADMAP.md](docs/ROADMAP.md).
 

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>iPhone Mirror — PhoneGlide</title>
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f5f7">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <style>
+    @font-face {
+      font-family: "Inter";
+      src: url("fonts/Inter-Variable.ttf") format("truetype");
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    :root {
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-2: #f2f2f7;
+      --text: #1d1d1f;
+      --secondary: #6e6e73;
+      --tertiary: #8e8e93;
+      --separator: rgba(60, 60, 67, 0.14);
+      --accent: #0071e3;
+      --green: #248a3d;
+      --amber: #b25000;
+      --red: #d70015;
+      --stage: #0b0b0d;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 18px 48px rgba(0, 0, 0, 0.18);
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161618;
+        --surface: #1f1f22;
+        --surface-2: #2a2a2e;
+        --text: #f5f5f7;
+        --secondary: #a1a1a6;
+        --tertiary: #8e8e93;
+        --separator: rgba(255, 255, 255, 0.12);
+        --accent: #0a84ff;
+        --green: #30d158;
+        --amber: #ff9f0a;
+        --red: #ff453a;
+        --stage: #000000;
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 60px rgba(0, 0, 0, 0.55);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+      user-select: none;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      height: 48px;
+      padding: 0 14px;
+      flex: none;
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      border-bottom: 1px solid var(--separator);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+    }
+    .left, .right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .mark { width: 24px; height: 24px; border-radius: 6px; background: var(--accent); display: grid; place-items: center; flex: none; }
+    .mark svg { width: 16px; height: 16px; display: block; }
+    .title { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
+    .sub { color: var(--secondary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; background: var(--surface-2); color: var(--secondary); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+    .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); }
+    .status[data-state="connected"] .dot { background: var(--green); }
+    .status[data-state="connecting"] .dot { background: var(--amber); }
+    .status[data-state="error"] .dot { background: var(--red); }
+    button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 30px; padding: 0 10px; border: 1px solid var(--separator); border-radius: 7px;
+      background: var(--surface); color: var(--text); font: inherit; font-weight: 500; font-size: 12.5px;
+      cursor: pointer; transition: background-color 120ms ease;
+    }
+    button:hover { background: var(--surface-2); }
+    button:active { transform: scale(0.98); }
+    button svg { width: 15px; height: 15px; }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      position: relative;
+    }
+    .frame {
+      position: relative;
+      max-width: 100%;
+      max-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      max-width: calc(100vw - 36px);
+      max-height: calc(100vh - 84px);
+      width: auto;
+      height: auto;
+      border-radius: 18px;
+      background: var(--stage);
+      box-shadow: var(--shadow);
+      outline: none;
+      touch-action: none;
+      cursor: default;
+    }
+    canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 18px;
+      background: rgba(12, 12, 14, 0.72);
+      color: #fff;
+      text-align: center;
+      padding: 24px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease;
+    }
+    .overlay.show { opacity: 1; pointer-events: auto; }
+    .spinner { width: 22px; height: 22px; border: 2.5px solid rgba(255,255,255,0.28); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .overlay-title { font-size: 14px; font-weight: 600; }
+    .overlay-text { font-size: 12px; color: rgba(255,255,255,0.72); max-width: 300px; line-height: 1.45; }
+    .hint { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 5px 10px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 86%, transparent); border: 1px solid var(--separator); color: var(--secondary); font-size: 11px; pointer-events: none; opacity: 0.9; white-space: nowrap; }
+    @media (max-width: 640px) { .hint { display: none; } .sub { display: none; } }
+    @media (max-width: 520px) { .right button span { display: none; } .right button { padding: 0 8px; } .title { font-size: 13px; } }
+    @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="left">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64"><path d="M12.5 33 52 13 39.5 51.5 30 37.5Z" fill="#fff"/><path d="M30 37.5 52 13" stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none"/></svg>
+      </span>
+      <span class="title">iPhone Mirror</span>
+      <span class="sub" id="device-sub">Native decode</span>
+    </div>
+    <div class="right">
+      <span class="status" id="status" data-state="connecting"><span class="dot"></span><span id="status-text">Connecting…</span></span>
+      <button type="button" id="home-btn" title="Home (right-click on the phone screen also works)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></svg>
+        <span>Home</span>
+      </button>
+      <button type="button" id="fullscreen-btn" title="Toggle fullscreen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        <span>Fullscreen</span>
+      </button>
+    </div>
+  </header>
+  <main>
+    <div class="frame" id="frame">
+      <canvas id="screen" width="360" height="780" tabindex="0" aria-label="iPhone screen. Click to tap, drag to swipe, type to use the keyboard."></canvas>
+      <div class="overlay show" id="overlay">
+        <div class="spinner" id="overlay-spinner"></div>
+        <div class="overlay-title" id="overlay-title">Connecting to iPhone…</div>
+        <div class="overlay-text" id="overlay-text">Starting the server-side video decoder and mirror stream.</div>
+      </div>
+    </div>
+  </main>
+  <div class="hint">Click to tap · drag to swipe · type to use keyboard · right-click for Home</div>
+  <script src="ios-viewer.js" defer></script>
+</body>
+</html>

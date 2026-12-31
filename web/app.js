@@ -43,6 +43,7 @@ const KIND_LABELS = {
   app: 'App window',
   desktop: 'Desktop',
   'ios-mirror': 'iPhone mirror',
+  'ios-native': 'iPhone mirror',
   airplay: 'AirPlay',
 };
 
@@ -51,6 +52,7 @@ const KIND_ICONS = {
   app: 'grid',
   desktop: 'monitor',
   'ios-mirror': 'phone',
+  'ios-native': 'phone',
   airplay: 'cast',
 };
 
@@ -59,6 +61,7 @@ const KIND_TONES = {
   app: 'cobalt',
   desktop: 'yellow',
   'ios-mirror': 'pink',
+  'ios-native': 'pink',
   airplay: 'orange',
 };
 
@@ -1365,7 +1368,9 @@ function buildSessionCard(s, devName) {
   const dark = DARK_TONES.has(tone);
 
   let note;
-  if (kind === 'ios-mirror' || (isUrl && s.driver === 'ios')) {
+  if (kind === 'ios-native') {
+    note = 'Native viewer — server-side decode, works in any browser. Stop ends the stream.';
+  } else if (kind === 'ios-mirror' || (isUrl && s.driver === 'ios')) {
     note = 'Web viewer — opens in its own browser window. Stop ends the stream.';
   } else if (kind === 'airplay') {
     note = 'Native window — AirPlay fallback opened by uxplay (passive). Stop closes it.';
@@ -1435,15 +1440,25 @@ async function nativeInvoke(command, args) {
   }
 }
 
+function absoluteViewerURL(url) {
+  if (!url) return url;
+  try {
+    const u = new URL(url, location.href);
+    if (state.token && !u.searchParams.has('token')) u.searchParams.set('token', state.token);
+    return u.toString();
+  } catch (_) { return url; }
+}
+
 async function openSessionUrl(url, title) {
+  const target = absoluteViewerURL(url);
   if (tauriCore()) {
-    const ok = await nativeInvoke('open_viewer', { url, title: title || 'PhoneGlide Viewer' });
+    const ok = await nativeInvoke('open_viewer', { url: target, title: title || 'PhoneGlide Viewer' });
     if (ok) return true;
     toast('Could not open the native viewer window.', 'error');
     return false;
   }
   let win = null;
-  try { win = window.open(url, '_blank', 'popup,width=1000,height=760'); } catch (_) { win = null; }
+  try { win = window.open(target, '_blank', 'popup,width=1100,height=860'); } catch (_) { win = null; }
   if (!win) toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open the viewer window.', 'error');
   return win;
 }
@@ -1918,9 +1933,11 @@ const FEATURE_GROUPS = ['Screen & input', 'Apps & files', 'Sharing', 'Connection
 
 async function openFeaturesModal() {
   let features = null;
+  let currentDecoder = 'native';
   try {
     const res = await api('/api/settings');
     features = (res && res.features) || {};
+    if (res && (res.ios_decoder === 'native' || res.ios_decoder === 'webcodecs' || res.ios_decoder === 'auto')) currentDecoder = res.ios_decoder;
   } catch (e) {
     if (e && e.status !== 401) toast(`Could not load features: ${(e && e.message) || 'unknown error'}`, 'error');
     return;
@@ -1951,6 +1968,25 @@ async function openFeaturesModal() {
       rows
     );
   });
+  const decoderOptions = [
+    ['native', 'Native decode (works everywhere)'],
+    ['webcodecs', 'Browser HEVC (WebCodecs)'],
+    ['auto', 'Auto (HEVC on macOS, Native elsewhere)'],
+  ];
+  const decoderSelect = h('select', { class: 'input feature-select', id: 'ios-decoder' },
+    decoderOptions.map(([value, label]) => h('option', { value, selected: value === currentDecoder }, label))
+  );
+  decoderSelect.value = currentDecoder;
+  groups.push(h('div', { class: 'feature-group' },
+    h('div', { class: 'feature-group-title' }, 'iPhone mirror decoder'),
+    h('div', { class: 'feature-row feature-select-row' },
+      h('span', { class: 'feature-copy' },
+        h('span', { class: 'feature-row-title' }, 'Decoder for new iPhone mirror sessions'),
+        h('span', { class: 'feature-row-desc' }, 'Native decodes on this computer and works in every browser. Browser HEVC uses pymobiledevice3 serve-web and needs browser WebCodecs HEVC support.')
+      ),
+      decoderSelect
+    )
+  ));
   const cancelBtn = h('button', { type: 'button', class: 'btn btn-paper', onclick: () => closeModal() }, h('span', null, 'Cancel'));
   const saveBtn = h('button', { type: 'button', class: 'btn btn-coral' }, icon('check'), h('span', null, 'Save'));
   saveBtn.addEventListener('click', async () => {
@@ -1971,7 +2007,7 @@ async function openFeaturesModal() {
     }
     setButtonBusy(saveBtn, 'Saving…');
     try {
-      await api('/api/settings', { method: 'PATCH', body: { features: updates } });
+      await api('/api/settings', { method: 'PATCH', body: { features: updates, ios_decoder: decoderSelect.value } });
       toast('Features updated', 'success');
       await forceRefresh(false);
       closeModal();
@@ -2448,7 +2484,7 @@ function setupAppsPanel() {
         let active = null;
         try {
           const sessRes = await api('/api/sessions');
-          active = ((sessRes && sessRes.sessions) || []).find(s => s.device_id === deviceId && s.kind === 'ios-mirror' && (s.state === 'running' || s.state === 'starting'));
+          active = ((sessRes && sessRes.sessions) || []).find(s => s.device_id === deviceId && (s.kind === 'ios-mirror' || s.kind === 'ios-native') && (s.state === 'running' || s.state === 'starting'));
         } catch (_) { active = null; }
         if (active) {
           toast(`Launched ${appTitle(app)} on the iPhone`, 'success');

@@ -100,11 +100,11 @@ fn validate_text_field(label: &str, value: &str, max_chars: usize) -> Result<(),
 /// Returns `(title_suffix, width, height, needs_device)` for a panel.
 fn panel_spec(panel: &str) -> Option<(&'static str, f64, f64, bool)> {
     match panel {
-        "apps" => Some(("App drawer", 1000.0, 760.0, true)),
-        "files" => Some(("Files", 1000.0, 760.0, true)),
-        "device" => Some(("Device", 1000.0, 760.0, true)),
-        "pair" => Some(("Pair device", 560.0, 680.0, false)),
-        "bluetooth" => Some(("Bluetooth", 560.0, 680.0, false)),
+        "apps" => Some(("Apps", 960.0, 700.0, true)),
+        "files" => Some(("Files", 960.0, 700.0, true)),
+        "device" => Some(("Device", 960.0, 700.0, true)),
+        "pair" => Some(("Pair device", 520.0, 620.0, false)),
+        "bluetooth" => Some(("Bluetooth", 520.0, 620.0, false)),
         _ => None,
     }
 }
@@ -638,7 +638,7 @@ fn open_viewer(
     let clean_title = sanitize_title(title);
     let counter = VIEWER_COUNTER.fetch_add(1, Ordering::Relaxed);
     let label = format!("viewer-{counter}");
-    create_or_focus_window(&app, &label, &clean_url, &clean_title, 1100.0, 800.0)
+    create_or_focus_window(&app, &label, &clean_url, &clean_title, 1000.0, 760.0)
 }
 
 #[tauri::command]
@@ -798,8 +798,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let parsed = url.parse()?;
         WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
             .title("PhoneGlide")
-            .inner_size(1280.0, 860.0)
-            .min_inner_size(900.0, 600.0)
+            .inner_size(1180.0, 800.0)
+            .min_inner_size(760.0, 520.0)
             .build()?
     };
     setup_native_chrome(app, &main_window)?;
@@ -849,9 +849,9 @@ mod tests {
         }
         assert!(panel_spec("settings").is_none());
         let pair = panel_spec("pair").unwrap();
-        assert_eq!((pair.1, pair.2, pair.3), (560.0, 680.0, false));
+        assert_eq!((pair.1, pair.2, pair.3), (520.0, 620.0, false));
         let apps = panel_spec("apps").unwrap();
-        assert_eq!((apps.1, apps.2, apps.3), (1000.0, 760.0, true));
+        assert_eq!((apps.1, apps.2, apps.3), (960.0, 700.0, true));
     }
 
     #[test]

@@ -311,6 +311,27 @@ func (d *Driver) MirrorCommand(udid string, port int, noAudio bool) (string, []s
 	return d.PyMobile, args, nil
 }
 
+// NativeMirrorCommand starts pymobiledevice3's RFB server, which decodes the
+// CoreDevice HEVC stream on the host (VideoToolbox on macOS, libav elsewhere)
+// and serves Raw BGRA frames. PhoneGlide's built-in viewer consumes this, so
+// browsers never need HEVC WebCodecs support.
+func (d *Driver) NativeMirrorCommand(udid string, port int) (string, []string, error) {
+	if d.PyMobile == "" {
+		return "", nil, errors.New("pymobiledevice3 is not installed; install it for iOS 27+ CoreDevice features")
+	}
+	if port <= 0 {
+		return "", nil, errors.New("invalid viewer port")
+	}
+	args := []string{
+		"developer", "core-device", "display", "serve-vnc",
+		"--udid", udid,
+		"--bind", "127.0.0.1",
+		"--port", strconv.Itoa(port),
+		"--decoder", "auto",
+	}
+	return d.PyMobile, args, nil
+}
+
 func (d *Driver) AirPlayCommand(title string) (string, []string, error) {
 	if d.UxPlay == "" {
 		return "", nil, errors.New("uxplay is not installed; install UxPlay for AirPlay mirroring on older iPhones")
@@ -459,6 +480,50 @@ func (d *Driver) ClipboardSet(ctx context.Context, udid, text string) error {
 		return fmt.Errorf("iOS clipboard write failed: %s", msg)
 	}
 	return nil
+}
+
+// Orientation returns the primary display's current orientation label
+// ("rot0", "rot90", "rot180", "rot270") from CoreDevice display info.
+func (d *Driver) Orientation(ctx context.Context, udid string) (string, error) {
+	out, err := d.coreDevice(ctx, udid, "get-display-info")
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("iOS display info failed: %s", msg)
+	}
+	var parsed struct {
+		Displays []map[string]any `json:"displays"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return "", fmt.Errorf("invalid iOS display info: %w", err)
+	}
+	choose := func(match func(map[string]any) bool) map[string]any {
+		for _, d := range parsed.Displays {
+			if match(d) {
+				return d
+			}
+		}
+		return nil
+	}
+	disp := choose(func(m map[string]any) bool { v, _ := m["current"].(bool); return v })
+	if disp == nil {
+		disp = choose(func(m map[string]any) bool { v, _ := m["primary"].(bool); return v })
+	}
+	if disp == nil && len(parsed.Displays) > 0 {
+		disp = parsed.Displays[0]
+	}
+	if disp == nil {
+		return "rot0", nil
+	}
+	orient, _ := disp["currentOrientation"].(string)
+	switch orient {
+	case "rot0", "rot90", "rot180", "rot270":
+		return orient, nil
+	default:
+		return "rot0", nil
+	}
 }
 
 func (d *Driver) Screenshot(ctx context.Context, udid string) ([]byte, error) {

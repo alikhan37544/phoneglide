@@ -13,6 +13,9 @@ func TestDefaultsAndPersistence(t *testing.T) {
 	if !got.Mirror || !got.Control || !got.MultiWindow || !got.IOSCoreDevice || !got.AirPlay {
 		t.Fatalf("expected all features enabled by default: %+v", got)
 	}
+	if s.Get().IOSDecoder != "native" {
+		t.Fatalf("default ios decoder = %q, want native", s.Get().IOSDecoder)
+	}
 	next, err := s.Update(map[string]bool{"control": false, "multi_window": false, "ios_coredevice": false})
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +36,29 @@ func TestDefaultsAndPersistence(t *testing.T) {
 	reloaded := NewStore(path).Get().Features
 	if reloaded.Control || reloaded.MultiWindow || reloaded.IOSCoreDevice || !reloaded.Mirror {
 		t.Fatalf("reload mismatch: %+v", reloaded)
+	}
+}
+
+func TestIOSDecoderPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := NewStore(path)
+	decoder := "webcodecs"
+	next, err := s.UpdateOptions(map[string]bool{"mirror": true}, &decoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.IOSDecoder != "webcodecs" {
+		t.Fatalf("decoder = %q, want webcodecs", next.IOSDecoder)
+	}
+	if reloaded := NewStore(path).Get().IOSDecoder; reloaded != "webcodecs" {
+		t.Fatalf("reloaded decoder = %q, want webcodecs", reloaded)
+	}
+	bad := "hardware-magic"
+	if _, err := s.UpdateOptions(nil, &bad); err == nil {
+		t.Fatal("expected invalid decoder error")
+	}
+	if s.Get().IOSDecoder != "webcodecs" {
+		t.Fatal("invalid update should not change state")
 	}
 }
 

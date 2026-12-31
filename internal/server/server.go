@@ -2,19 +2,28 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io/fs"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/core"
 	"github.com/alikhan37544/phoneglide/internal/model"
+	"github.com/alikhan37544/phoneglide/internal/vnc"
+	"github.com/coder/websocket"
 )
 
 type Server struct {
@@ -51,11 +60,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices/{id}/files/download", s.handleDownload)
 	s.mux.HandleFunc("DELETE /api/devices/{id}/files", s.handleDelete)
 	s.mux.HandleFunc("GET /api/devices/{id}/screenshot", s.handleScreenshot)
+	s.mux.HandleFunc("GET /api/devices/{id}/orientation", s.handleOrientation)
 	s.mux.HandleFunc("POST /api/devices/{id}/sessions", s.handleCreateSessionForDevice)
 
 	s.mux.HandleFunc("POST /api/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/pair/wireless", s.handlePairWireless)
+
+	s.mux.HandleFunc("GET /api/ios-viewer/{id}/ws", s.handleIOSViewerWS)
 
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
@@ -148,17 +160,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Features map[string]bool `json:"features"`
+		Features   map[string]bool `json:"features"`
+		IOSDecoder *string         `json:"ios_decoder"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(body.Features) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("features object is required"))
+	if len(body.Features) == 0 && body.IOSDecoder == nil {
+		writeError(w, http.StatusBadRequest, errors.New("features object or ios_decoder is required"))
 		return
 	}
-	updated, err := s.core.UpdateSettings(body.Features)
+	updated, err := s.core.UpdateSettingsOptions(body.Features, body.IOSDecoder)
 	if err != nil {
 		writeError(w, statusForSettingsError(err), err)
 		return
@@ -167,7 +180,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func statusForSettingsError(err error) int {
-	if strings.Contains(strings.ToLower(err.Error()), "unknown feature") {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "unknown feature") || strings.Contains(msg, "invalid ios_decoder") {
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -310,6 +324,24 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleOrientation(w http.ResponseWriter, r *http.Request) {
+	orientation, err := s.core.Orientation(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, errorStatus(err), err)
+		return
+	}
+	rotation := 0
+	switch orientation {
+	case "rot90":
+		rotation = 90
+	case "rot180":
+		rotation = 180
+	case "rot270":
+		rotation = 270
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orientation": orientation, "rotation": rotation})
+}
+
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	png, err := s.core.Screenshot(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -347,6 +379,114 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, req model
 		return
 	}
 	writeJSON(w, http.StatusCreated, sess)
+}
+
+// handleIOSViewerWS bridges a browser canvas viewer to the loopback
+// pymobiledevice3 serve-vnc RFB server for an ios-native session. Video frames
+// are JPEG-encoded from the server-side decoder (no HEVC needed in the browser);
+// pointer/key messages are translated back into RFB input events.
+func (s *Server) handleIOSViewerWS(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, ok := s.core.GetSession(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("session not found"))
+		return
+	}
+	if sess.Kind != model.KindIOSNative || sess.Port <= 0 || (sess.State != model.SessionStarting && sess.State != model.SessionRunning) {
+		writeError(w, http.StatusBadRequest, errors.New("session is not a running native iOS viewer"))
+		return
+	}
+	client, err := vnc.Dial(r.Context(), net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", sess.Port)))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	defer client.Close()
+
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(1 << 20)
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	go func() {
+		defer cancel()
+		defer client.Close()
+		for {
+			typ, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			if typ != websocket.MessageText {
+				continue
+			}
+			var msg struct {
+				Type    string  `json:"type"`
+				X       float64 `json:"x"`
+				Y       float64 `json:"y"`
+				Buttons int     `json:"buttons"`
+				KeySym  uint32  `json:"keysym"`
+				Down    bool    `json:"down"`
+			}
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			switch msg.Type {
+			case "pointer":
+				width, height := client.Size()
+				x := int(math.Round(clamp01(msg.X) * float64(maxInt(width-1, 0))))
+				y := int(math.Round(clamp01(msg.Y) * float64(maxInt(height-1, 0))))
+				_ = client.Pointer(x, y, msg.Buttons)
+			case "key":
+				if msg.KeySym != 0 {
+					_ = client.Key(msg.KeySym, msg.Down)
+				}
+			case "home":
+				width, height := client.Size()
+				_ = client.Pointer(width/2, height/2, 4)
+				_ = client.Pointer(width/2, height/2, 0)
+			}
+		}
+	}()
+
+	for {
+		width, height, rgba, err := client.ReadFrame()
+		if err != nil {
+			return
+		}
+		img := &image.RGBA{Pix: rgba, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 72}); err != nil {
+			continue
+		}
+		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
+		err = conn.Write(writeCtx, websocket.MessageBinary, buf.Bytes())
+		writeCancel()
+		if err != nil {
+			return
+		}
+	}
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {

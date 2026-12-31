@@ -38,7 +38,18 @@ func DefaultFeatures() Features {
 
 type Settings struct {
 	Features Features `json:"features"`
+	// IOSDecoder selects the iOS mirror pipeline: "native" (server-side
+	// libav/VideoToolbox decode via serve-vnc, works in every browser),
+	// "webcodecs" (pymobiledevice3 serve-web, needs browser HEVC WebCodecs),
+	// or "auto" (webcodecs on macOS, native elsewhere).
+	IOSDecoder string `json:"ios_decoder"`
 }
+
+func ValidIOSDecoder(value string) bool {
+	return value == "native" || value == "webcodecs" || value == "auto"
+}
+
+func DefaultIOSDecoder() string { return "native" }
 
 var featureNames = map[string]func(*Features) *bool{
 	"mirror":          func(f *Features) *bool { return &f.Mirror },
@@ -71,7 +82,7 @@ type Store struct {
 }
 
 func NewStore(path string) *Store {
-	s := &Store{path: path, cur: Settings{Features: DefaultFeatures()}}
+	s := &Store{path: path, cur: Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder()}}
 	s.load()
 	return s
 }
@@ -81,28 +92,36 @@ func (s *Store) load() {
 	if err != nil {
 		return
 	}
-	loaded := Settings{Features: DefaultFeatures()}
+	loaded := Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder()}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
 	}
 	// Preserve defaults for fields missing from a hand-edited file: unmarshal
 	// into the defaults first, then merge only keys that were present.
 	var raw struct {
-		Features map[string]json.RawMessage `json:"features"`
+		Features   map[string]json.RawMessage `json:"features"`
+		IOSDecoder *string                    `json:"ios_decoder"`
 	}
-	if err := json.Unmarshal(data, &raw); err == nil && raw.Features != nil {
+	if err := json.Unmarshal(data, &raw); err == nil {
 		features := DefaultFeatures()
-		for name, value := range raw.Features {
-			fn, ok := featureNames[strings.ToLower(name)]
-			if !ok {
-				continue
-			}
-			var b bool
-			if err := json.Unmarshal(value, &b); err == nil {
-				*fn(&features) = b
+		if raw.Features != nil {
+			for name, value := range raw.Features {
+				fn, ok := featureNames[strings.ToLower(name)]
+				if !ok {
+					continue
+				}
+				var b bool
+				if err := json.Unmarshal(value, &b); err == nil {
+					*fn(&features) = b
+				}
 			}
 		}
 		loaded.Features = features
+		if raw.IOSDecoder != nil && ValidIOSDecoder(strings.ToLower(strings.TrimSpace(*raw.IOSDecoder))) {
+			loaded.IOSDecoder = strings.ToLower(strings.TrimSpace(*raw.IOSDecoder))
+		} else {
+			loaded.IOSDecoder = DefaultIOSDecoder()
+		}
 	}
 	s.cur = loaded
 }
@@ -116,6 +135,11 @@ func (s *Store) Get() Settings {
 // Update applies a partial feature map. Unknown names are rejected so typos
 // do not silently do nothing.
 func (s *Store) Update(updates map[string]bool) (Settings, error) {
+	return s.UpdateOptions(updates, nil)
+}
+
+// UpdateOptions applies feature changes and an optional iOS decoder selection.
+func (s *Store) UpdateOptions(updates map[string]bool, iosDecoder *string) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.cur
@@ -125,6 +149,13 @@ func (s *Store) Update(updates map[string]bool) (Settings, error) {
 			return s.cur, fmt.Errorf("unknown feature %q", name)
 		}
 		*fn(&next.Features) = value
+	}
+	if iosDecoder != nil {
+		value := strings.ToLower(strings.TrimSpace(*iosDecoder))
+		if !ValidIOSDecoder(value) {
+			return s.cur, fmt.Errorf("invalid ios_decoder %q (expected native, webcodecs, or auto)", *iosDecoder)
+		}
+		next.IOSDecoder = value
 	}
 	if err := s.saveLocked(next); err != nil {
 		return s.cur, err

@@ -21,7 +21,8 @@ const (
 	KindMirror    = "mirror"
 	KindApp       = "app"
 	KindDesktop   = "desktop"
-	KindIOSMirror = "ios-mirror"
+	KindIOSMirror = "ios-mirror" // pymobiledevice3 serve-web (browser HEVC WebCodecs)
+	KindIOSNative = "ios-native" // pymobiledevice3 serve-vnc + PhoneGlide native viewer (server-side decode)
 	KindAirPlay   = "airplay"
 
 	SessionStarting = "starting"
@@ -103,6 +104,9 @@ type SessionOptions struct {
 	MaxSize       int    `json:"max_size"`
 	BitRate       string `json:"bit_rate"`
 	Fullscreen    bool   `json:"fullscreen"`
+	// Decoder overrides the iOS mirror pipeline for this session:
+	// "native" (works everywhere), "webcodecs" (browser HEVC), or "auto".
+	Decoder string `json:"decoder,omitempty"`
 }
 
 type SessionRequest struct {

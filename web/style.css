@@ -4666,3 +4666,6 @@ button {
 .tool-summary { display: none; }
 
 .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+
+.feature-select-row { align-items: center; justify-content: space-between; gap: 12px; cursor: default; }
+.feature-select { width: auto; max-width: 230px; flex: none; padding: 8px 10px; font-size: 12.5px; }

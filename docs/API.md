@@ -117,7 +117,11 @@ Returns the persisted settings:
 
 ### `PATCH /api/settings`
 
-Body: `{"features":{"control":false,"multi_window":false}}` (partial; unknown names return 400). Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
+Body: `{"features":{"control":false,"multi_window":false},"ios_decoder":"native"}`. Both fields are optional; features are partial, unknown names and invalid decoders return 400. `ios_decoder` accepts `native` (default), `webcodecs`, or `auto`. Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
+
+### `GET /api/devices/{id}/orientation`
+
+Returns `{"orientation":"rot270","rotation":270}`. iOS 27+ reads `get-display-info`; Android returns `rot0`. Used by the native iPhone viewer to rotate frames automatically on every OS (serve-vnc only rotates server-side on macOS).
 
 Feature enforcement:
 
@@ -244,8 +248,11 @@ Rules:
 - `mirror`: Android `scrcpy` mirror of the main display; iOS uses `ios-mirror` automatically when driver is ios.
 - `app`: Android only; launches the package on a new flex virtual display inside its own scrcpy window. Requires `multi_window`.
 - `desktop`: Android only; opens a new flex virtual display window.
-- `ios-mirror`: iOS 27+; starts `pymobiledevice3 developer core-device display serve-web` on a free local port. Returns a session with `url` (e.g. `http://127.0.0.1:18080/`). The UI opens it in a new window.
+- `ios-native` (default): iOS 27+; starts `pymobiledevice3 developer core-device display serve-vnc` (server-side libav/VideoToolbox HEVC decode) and returns a session with relative `url` `/ios-viewer.html?session=<id>`. PhoneGlide's viewer connects to `GET /api/ios-viewer/{id}/ws` (WebSocket; JPEG frames + pointer/key events) and polls `GET /api/devices/{id}/orientation` for automatic rotation. Works in browsers without HEVC WebCodecs.
+- `ios-mirror`: iOS 27+; starts `pymobiledevice3 developer core-device display serve-web` on a free local port. Returns a session with `url` (e.g. `http://127.0.0.1:18080/`). Requires browser HEVC WebCodecs support.
 - `airplay`: iOS fallback; starts `uxplay`.
+
+Decoder selection for iOS CoreDevice sessions: `options.decoder` may be `"native"`, `"webcodecs"`, or `"auto"`. If omitted, the persisted `ios_decoder` setting is used (default `"native"`; `"auto"` = `webcodecs` on macOS, `native` elsewhere).
 
 Returns the created `Session` with status 201.
 

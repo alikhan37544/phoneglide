@@ -73,7 +73,11 @@ func (c *Core) Config() *config.Config { return c.cfg }
 func (c *Core) Settings() settings.Settings { return c.settings.Get() }
 
 func (c *Core) UpdateSettings(updates map[string]bool) (settings.Settings, error) {
-	updated, err := c.settings.Update(updates)
+	return c.UpdateSettingsOptions(updates, nil)
+}
+
+func (c *Core) UpdateSettingsOptions(updates map[string]bool, iosDecoder *string) (settings.Settings, error) {
+	updated, err := c.settings.UpdateOptions(updates, iosDecoder)
 	if err != nil {
 		return updated, err
 	}
@@ -302,6 +306,21 @@ func (c *Core) LaunchApp(ctx context.Context, id, pkg string) (string, error) {
 		return "", errors.New("iOS CoreDevice features are disabled in Settings → Features")
 	}
 	return c.ios.LaunchApp(ctx, dev.Serial, pkg)
+}
+
+// Orientation returns the primary display orientation label for a device.
+func (c *Core) Orientation(ctx context.Context, id string) (string, error) {
+	dev, err := c.deviceByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if dev.Driver == model.DriverIOS {
+		if !c.features().IOSCoreDevice {
+			return "", errors.New("iOS CoreDevice features are disabled in Settings → Features")
+		}
+		return c.ios.Orientation(ctx, dev.Serial)
+	}
+	return "rot0", nil
 }
 
 func (c *Core) ClipboardGet(ctx context.Context, id string) (string, error) {

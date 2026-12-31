@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -175,11 +176,17 @@ func (c *Core) StartSession(ctx context.Context, req model.SessionRequest) (*mod
 		req.Kind = model.KindMirror
 	}
 	f := c.features()
-	if req.Kind == model.KindMirror && dev.Driver == model.DriverIOS {
+	if (req.Kind == model.KindMirror || req.Kind == model.KindIOSMirror || req.Kind == model.KindIOSNative) && dev.Driver == model.DriverIOS {
 		// Resolve the iOS mirror strategy: CoreDevice on iOS 27+ when enabled,
-		// AirPlay otherwise.
+		// AirPlay otherwise. CoreDevice sessions use either the built-in
+		// server-decoded viewer (native, works in every browser) or
+		// pymobiledevice3 serve-web (browser HEVC WebCodecs).
 		if iosSupportsCoreDevice(dev.OS) && f.IOSCoreDevice {
-			req.Kind = model.KindIOSMirror
+			if c.resolveIOSDecoder(req.Options.Decoder) == "webcodecs" {
+				req.Kind = model.KindIOSMirror
+			} else {
+				req.Kind = model.KindIOSNative
+			}
 		} else {
 			req.Kind = model.KindAirPlay
 		}
@@ -341,12 +348,70 @@ func (c *Core) activeSessionFor(deviceID, kind string) (model.Session, bool) {
 	return model.Session{}, false
 }
 
+func (c *Core) activeIOSSession(deviceID string) (model.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.sessions {
+		kind := e.session.Kind
+		if e.session.DeviceID == deviceID && (kind == model.KindIOSMirror || kind == model.KindIOSNative) &&
+			(e.session.State == model.SessionStarting || e.session.State == model.SessionRunning) {
+			return e.session, true
+		}
+	}
+	return model.Session{}, false
+}
+
+// resolveIOSDecoder returns "native" or "webcodecs".
+func (c *Core) resolveIOSDecoder(override string) string {
+	choice := strings.ToLower(strings.TrimSpace(override))
+	if choice != "native" && choice != "webcodecs" && choice != "auto" {
+		choice = c.settings.Get().IOSDecoder
+	}
+	if choice == "auto" || choice == "" {
+		if runtime.GOOS == "darwin" {
+			choice = "webcodecs"
+		} else {
+			choice = "native"
+		}
+	}
+	if choice == "webcodecs" {
+		return "webcodecs"
+	}
+	return "native"
+}
+
 func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
-	if existing, ok := c.activeSessionFor(dev.ID, req.Kind); ok {
-		return nil, fmt.Errorf("an iOS %s session is already active for this phone (%s); close it before starting another", req.Kind, existing.ID)
+	if existing, ok := c.activeIOSSession(dev.ID); ok {
+		return nil, fmt.Errorf("an iOS mirror session is already active for this phone (%s); close it before starting another", existing.ID)
 	}
 	f := c.features()
 	switch req.Kind {
+	case model.KindIOSNative:
+		if !f.IOSCoreDevice {
+			return nil, errors.New("iOS CoreDevice mirroring is disabled in Settings → Features")
+		}
+		if !iosSupportsCoreDevice(dev.OS) {
+			return nil, errors.New("iOS CoreDevice mirroring requires iOS 27 or later")
+		}
+		port, err := freePort()
+		if err != nil {
+			return nil, errors.New("could not allocate a local viewer port")
+		}
+		bin, args, err := c.ios.NativeMirrorCommand(dev.Serial, port)
+		if err != nil {
+			return nil, err
+		}
+		session, err := c.startProcess(dev, req, bin, args, "", port, true)
+		if err != nil {
+			return nil, err
+		}
+		viewerURL := fmt.Sprintf("/ios-viewer.html?session=%s", session.ID)
+		c.updateSession(session.ID, func(s *model.Session) { s.URL = viewerURL })
+		if updated, ok := c.GetSession(session.ID); ok {
+			return &updated, nil
+		}
+		session.URL = viewerURL
+		return session, nil
 	case model.KindIOSMirror:
 		if !f.IOSCoreDevice {
 			return nil, errors.New("iOS CoreDevice mirroring is disabled in Settings → Features")
