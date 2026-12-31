@@ -10,6 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="theme-apple.css">
+  <link rel="stylesheet" href="theme-v2.css">
   <script>
     (function () {
       try {
@@ -18,15 +19,24 @@
         if (pref === 'auto') {
           resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'midnight' : 'apple';
         }
-        if (resolved !== 'apple' && resolved !== 'midnight' && resolved !== 'playful') resolved = 'apple';
+        if (['apple', 'midnight', 'aurora', 'ember', 'playful'].indexOf(resolved) === -1) resolved = 'apple';
         document.documentElement.dataset.theme = resolved;
         document.documentElement.dataset.themePref = pref;
+        var colors = { apple: '#f5f5f2', midnight: '#08090b', aurora: '#060814', ember: '#100807', playful: '#ffd23f' };
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', colors[resolved] || '#f5f5f2');
       } catch (e) { /* storage unavailable: default theme */ }
     })();
   </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+  <div class="aurora-bg" aria-hidden="true">
+    <span class="aurora aurora-a"></span>
+    <span class="aurora aurora-b"></span>
+    <span class="aurora aurora-c"></span>
+    <span class="aurora-grid"></span>
+  </div>
   <div class="bg-blobs" aria-hidden="true">
     <span class="blob blob-coral"></span>
     <span class="blob blob-sky"></span>
@@ -36,8 +46,16 @@
   </div>
   <div id="app" class="app-root">
     <div class="boot-screen">
-      <div class="boot-title">PHONEGLIDE</div>
-      <div class="boot-row"><span class="spinner" aria-hidden="true"></span><span>Warming up the glider…</span></div>
+      <div class="boot-logo" aria-hidden="true">
+        <svg class="logo-svg" viewBox="0 0 64 64" width="46" height="46" aria-hidden="true" focusable="false">
+          <rect x="2" y="2" width="60" height="60" rx="15" fill="currentColor"/>
+          <path d="M12.5 33 52 13 39.5 51.5 30 37.5 Z" fill="#fff"/>
+          <path d="M30 37.5 52 13" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" fill="none"/>
+          <path d="M30 37.5v11l5.4-6.4" fill="#fff" opacity="0.82"/>
+        </svg>
+      </div>
+      <div class="boot-title">PhoneGlide</div>
+      <div class="boot-row"><span class="spinner" aria-hidden="true"></span><span>Starting PhoneGlide…</span></div>
     </div>
   </div>
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>

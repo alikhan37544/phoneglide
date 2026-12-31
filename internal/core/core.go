@@ -23,7 +23,7 @@ import (
 	"github.com/alikhan37544/phoneglide/internal/tools"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 type Core struct {
 	cfg         *config.Config
@@ -35,15 +35,18 @@ type Core struct {
 	bluetooth   connect.Bluetooth
 	settings    *settings.Store
 
-	mu             sync.Mutex
-	devices        []model.Device
-	lastDiscover   time.Time
-	mdnsError      string
-	toolsCache     model.Tools
-	toolsAt        time.Time
-	sessions       map[string]*sessionEntry
-	sessionCounter int
-	closed         bool
+	mu           sync.Mutex
+	devices      []model.Device
+	lastDiscover time.Time
+	mdnsError    string
+	toolsCache   model.Tools
+	toolsAt      time.Time
+	sessions     map[string]*sessionEntry
+	launching    map[string]bool
+	closed       bool
+
+	reconnectMu sync.Mutex
+	savedMu     sync.Mutex
 }
 
 func New(cfg *config.Config) *Core {
@@ -62,8 +65,9 @@ func New(cfg *config.Config) *Core {
 			NMCLI:        tools.Nmcli(),
 			Runner:       runner,
 		},
-		settings: settings.NewStore(cfg.Settings),
-		sessions: map[string]*sessionEntry{},
+		settings:  settings.NewStore(cfg.Settings),
+		sessions:  map[string]*sessionEntry{},
+		launching: map[string]bool{},
 	}
 	return c
 }
@@ -81,6 +85,7 @@ func (c *Core) UpdateSettingsOptions(updates map[string]bool, iosDecoder *string
 }
 
 func (c *Core) UpdateSettingsAll(updates map[string]bool, iosDecoder, mirrorQuality *string) (settings.Settings, error) {
+	previousQuality := c.settings.Get().MirrorQuality
 	updated, err := c.settings.UpdateAll(updates, iosDecoder, mirrorQuality)
 	if err != nil {
 		return updated, err
@@ -88,7 +93,28 @@ func (c *Core) UpdateSettingsAll(updates map[string]bool, iosDecoder, mirrorQual
 	c.mu.Lock()
 	c.lastDiscover = time.Time{}
 	c.mu.Unlock()
+	if updated.MirrorQuality != previousQuality {
+		c.restartAndroidSessionsForQuality(updated.MirrorQuality)
+	}
 	return updated, nil
+}
+
+func (c *Core) savedList() []string {
+	c.savedMu.Lock()
+	defer c.savedMu.Unlock()
+	return c.saved.Load()
+}
+
+func (c *Core) addSaved(endpoint string) error {
+	c.savedMu.Lock()
+	defer c.savedMu.Unlock()
+	return c.saved.Add(endpoint)
+}
+
+func (c *Core) removeSaved(endpoint string) error {
+	c.savedMu.Lock()
+	defer c.savedMu.Unlock()
+	return c.saved.Remove(endpoint)
 }
 
 func (c *Core) features() settings.Features { return c.settings.Get().Features }
@@ -128,14 +154,21 @@ func (c *Core) applyFeatureToggles(d *model.Device) {
 	if !f.Bluetooth {
 		d.Capabilities.Bluetooth = false
 	}
-	if d.Driver == model.DriverIOS && !f.IOSCoreDevice {
-		d.Capabilities.Mirror = false
-		d.Capabilities.Control = false
-		d.Capabilities.Audio = false
-		d.Capabilities.Apps = false
-		d.Capabilities.Clipboard = false
-		d.Capabilities.Screenshot = false
-		d.Capabilities.Notes = append(d.Capabilities.Notes, "iOS CoreDevice features are disabled in Settings → Features")
+	if d.Driver == model.DriverIOS {
+		if !f.AirPlay {
+			d.Capabilities.AirPlay = false
+		}
+		if !f.IOSCoreDevice {
+			d.Capabilities.CoreDevice = false
+			d.Capabilities.Control = false
+			d.Capabilities.Audio = false
+			d.Capabilities.Apps = false
+			d.Capabilities.Clipboard = false
+			d.Capabilities.Screenshot = false
+			d.Capabilities.Notes = append(d.Capabilities.Notes, "iOS CoreDevice features are disabled in Settings → Features")
+		}
+		d.Capabilities.Mirror = f.Mirror &&
+			((d.Capabilities.CoreDevice && f.IOSCoreDevice) || (d.Capabilities.AirPlay && f.AirPlay))
 	}
 }
 
@@ -255,6 +288,7 @@ func (c *Core) State(ctx context.Context, force bool) model.State {
 			MDNS:      c.mdnsServices(ctx),
 			MDNSError: c.mdnsError,
 		},
+		SavedEndpoints: c.savedList(),
 	}
 }
 
@@ -287,6 +321,9 @@ func (c *Core) Apps(ctx context.Context, id string, all bool) ([]model.App, erro
 		return nil, fmt.Errorf("device is %s; accept the debugging/trust prompt on the phone", dev.State)
 	}
 	if dev.Driver == model.DriverIOS {
+		if !c.features().IOSCoreDevice {
+			return nil, errors.New("iOS CoreDevice features are disabled in Settings → Features")
+		}
 		apps, err := c.ios.Apps(ctx, dev.Serial)
 		if err != nil {
 			return nil, err
@@ -507,7 +544,7 @@ func (c *Core) Connect(ctx context.Context, driver, address string) (string, err
 	if err != nil {
 		return "", err
 	}
-	_ = c.saved.Add(addr)
+	_ = c.addSaved(addr)
 	c.Devices(ctx, true)
 	return msg, nil
 }
@@ -521,7 +558,7 @@ func (c *Core) Disconnect(ctx context.Context, deviceID string) error {
 		if err := c.androidConn.Disconnect(ctx, dev.Address); err != nil {
 			return err
 		}
-		_ = c.saved.Remove(dev.Address)
+		_ = c.removeSaved(dev.Address)
 		c.Devices(ctx, true)
 		return nil
 	}
@@ -547,7 +584,7 @@ func (c *Core) PairWireless(ctx context.Context, host, port, code string) (strin
 		return paired, connected, err
 	}
 	if connected != "" {
-		_ = c.saved.Add(connected)
+		_ = c.addSaved(connected)
 		c.Devices(ctx, true)
 	}
 	return paired, connected, nil
@@ -555,27 +592,91 @@ func (c *Core) PairWireless(ctx context.Context, host, port, code string) (strin
 
 // ---- saved endpoints ----
 
+func savedEndpointHost(ep string) string {
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		host = ep
+	}
+	return strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+}
+
+// ReconnectSaved tries remembered Android wireless endpoints that are not
+// currently online. If a phone's saved wireless-debugging port changed after a
+// reboot, it also resolves the saved host through current mDNS connect
+// services and updates the remembered endpoint. Safe to call periodically.
 func (c *Core) ReconnectSaved(ctx context.Context) {
 	if !c.features().Wireless {
 		return
 	}
-	// Try saved wireless endpoints that are not currently online. This is
-	// best-effort and happens on start and explicit refresh.
+	c.reconnectMu.Lock()
+	defer c.reconnectMu.Unlock()
+
 	online := map[string]bool{}
 	for _, d := range c.Devices(ctx, false) {
-		if d.Driver == model.DriverAndroid {
-			online[d.Address] = true
+		if d.Driver == model.DriverAndroid && d.Transport == model.TransportWiFi {
+			if canonical, err := validateAddress(d.Address); err == nil {
+				online[canonical] = true
+			}
 		}
 	}
-	for _, ep := range c.saved.Load() {
+	saved := c.savedList()
+	if len(saved) == 0 {
+		return
+	}
+
+	// Cache mDNS connect services so a stale saved port can be refreshed to
+	// the phone's current wireless-debugging port on the same host.
+	mdnsByHost := map[string][]string{}
+	if svcs, err := c.androidConn.DiscoverMDNS(ctx); err == nil {
+		for _, svc := range svcs {
+			if !strings.Contains(strings.ToLower(svc.Type), "_adb-tls-connect") {
+				continue
+			}
+			host := savedEndpointHost(svc.Address)
+			if host == "" {
+				continue
+			}
+			mdnsByHost[host] = append(mdnsByHost[host], svc.Address)
+		}
+	}
+
+	changed := false
+	for _, raw := range saved {
+		ep, err := validateAddress(raw)
+		if err != nil {
+			continue
+		}
 		if online[ep] {
 			continue
 		}
-		if _, err := validateAddress(ep); err != nil {
+		epCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		_, connErr := c.androidConn.Connect(epCtx, ep)
+		cancel()
+		if connErr == nil {
+			online[ep] = true
+			changed = true
 			continue
 		}
-		if _, err := c.androidConn.Connect(ctx, ep); err == nil {
-			online[ep] = true
+		host := savedEndpointHost(ep)
+		for _, candidate := range mdnsByHost[host] {
+			canonical, verr := validateAddress(candidate)
+			if verr != nil || canonical == ep {
+				continue
+			}
+			candCtx, candCancel := context.WithTimeout(ctx, 4*time.Second)
+			_, candErr := c.androidConn.Connect(candCtx, canonical)
+			candCancel()
+			if candErr != nil {
+				continue
+			}
+			_ = c.removeSaved(ep)
+			_ = c.addSaved(canonical)
+			online[canonical] = true
+			changed = true
+			break
 		}
+	}
+	if changed {
+		c.Devices(ctx, true)
 	}
 }

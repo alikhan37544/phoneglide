@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,10 +97,21 @@ func (d *Driver) run(ctx context.Context, bin string, args ...string) ([]byte, e
 
 func ParseVersion(v string) (int, int) {
 	parts := strings.Split(strings.TrimSpace(v), ".")
-	major, _ := strconv.Atoi(parts[0])
+	parseMajor := func(s string) int {
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == 0 {
+			return 0
+		}
+		n, _ := strconv.Atoi(s[:i])
+		return n
+	}
+	major := parseMajor(parts[0])
 	minor := 0
 	if len(parts) > 1 {
-		minor, _ = strconv.Atoi(parts[1])
+		minor = parseMajor(parts[1])
 	}
 	return major, minor
 }
@@ -151,16 +163,91 @@ type WirelessInfo struct {
 	Port       int    `json:"port"`
 }
 
-// ParseRemoteBrowse extracts paired Wi-Fi devices from `pymobiledevice3 remote
-// browse` JSON output. The CLI may list the same identifier on several
-// addresses; prefer a routable IPv4 address over link-local/IPv6 entries.
-func ParseRemoteBrowse(output string) []WirelessInfo {
-	var parsed struct {
-		Wifi []WirelessInfo `json:"wifi"`
+func decodeWirelessEntries(raw any) []WirelessInfo {
+	var entries []map[string]any
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				entries = append(entries, m)
+			}
+		}
+	case map[string]any:
+		for _, key := range []string{"wifi", "devices", "result", "results"} {
+			if arr, ok := v[key].([]any); ok {
+				for _, item := range arr {
+					if m, ok := item.(map[string]any); ok {
+						entries = append(entries, m)
+					}
+				}
+			}
+		}
+		if len(entries) == 0 {
+			entries = append(entries, v)
+		}
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &parsed); err != nil {
+	str := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			for mk, mv := range m {
+				if strings.EqualFold(mk, k) {
+					if s, ok := mv.(string); ok && s != "" {
+						return s
+					}
+				}
+			}
+		}
+		return ""
+	}
+	num := func(m map[string]any, key string) int {
+		for mk, mv := range m {
+			if !strings.EqualFold(mk, key) {
+				continue
+			}
+			switch n := mv.(type) {
+			case float64:
+				return int(n)
+			case string:
+				v, _ := strconv.Atoi(n)
+				return v
+			}
+		}
+		return 0
+	}
+	var out []WirelessInfo
+	for _, m := range entries {
+		// Some native remoted responses nest the device under deviceInfo.
+		if nested, ok := m["deviceInfo"].(map[string]any); ok {
+			for k, v := range m {
+				if _, exists := nested[k]; !exists {
+					nested[k] = v
+				}
+			}
+			m = nested
+		}
+		id := str(m, "identifier", "Identifier", "udid", "UDID", "UniqueDeviceID")
+		addr := str(m, "address", "Address", "host", "Host")
+		port := num(m, "port")
+		if port == 0 {
+			port = num(m, "Port")
+		}
+		if id == "" || addr == "" {
+			continue
+		}
+		out = append(out, WirelessInfo{Identifier: id, Address: addr, Port: port})
+	}
+	return out
+}
+
+// ParseRemoteBrowse extracts paired Wi-Fi devices from `pymobiledevice3 remote
+// browse` JSON output. It accepts both the Bonjour object shape and the
+// native macOS remoted array shape. The CLI may list the same identifier on
+// several addresses; prefer a routable IPv4 address over link-local/IPv6.
+func ParseRemoteBrowse(output string) []WirelessInfo {
+	var raw any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &raw); err != nil {
 		return nil
 	}
+	entries := decodeWirelessEntries(raw)
 	rank := func(addr string) int {
 		host := addr
 		if h, _, err := net.SplitHostPort(addr); err == nil {
@@ -187,7 +274,7 @@ func ParseRemoteBrowse(output string) []WirelessInfo {
 	}
 	best := map[string]WirelessInfo{}
 	order := []string{}
-	for _, w := range parsed.Wifi {
+	for _, w := range entries {
 		if w.Identifier == "" || w.Address == "" {
 			continue
 		}
@@ -220,7 +307,17 @@ func pyMobileHome() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "pymobiledevice3")
 	}
-	return filepath.Join(home, ".local", "share", "pymobiledevice3")
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "pymobiledevice3")
+	case "windows":
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			return filepath.Join(local, "pymobiledevice3")
+		}
+		return filepath.Join(home, "AppData", "Local", "pymobiledevice3")
+	default:
+		return filepath.Join(home, ".local", "share", "pymobiledevice3")
+	}
 }
 
 func parsePlistStrings(data []byte) map[string]string {
@@ -268,6 +365,16 @@ func (d *Driver) WirelessInfos(ctx context.Context) []Info {
 	return d.discoverWireless(ctx)
 }
 
+// WirelessInfosFresh bypasses the short-lived Bonjour discovery cache. It is
+// used after enabling Wi-Fi/RemotePairing so reconnect polling sees new
+// devices immediately.
+func (d *Driver) WirelessInfosFresh(ctx context.Context) []Info {
+	d.wirelessMu.Lock()
+	d.wirelessAt = time.Time{}
+	d.wirelessMu.Unlock()
+	return d.discoverWireless(ctx)
+}
+
 func (d *Driver) cachedWirelessMeta(id string) (Info, bool) {
 	d.wirelessMu.Lock()
 	defer d.wirelessMu.Unlock()
@@ -297,7 +404,7 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	d.wirelessMu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	out, err := d.run(cctx, d.PyMobile, "remote", "browse", "--timeout", "1.2")
+	out, err := d.run(cctx, d.PyMobile, "remote", "browse", "--timeout", "1.2", "--no-native")
 	cancel()
 	if err != nil {
 		// Transient Bonjour/CLI failure: keep the last known wireless devices
@@ -440,9 +547,16 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 		}
 	}
 	usbSet := map[string]bool{}
+	usbNames := map[string]bool{}
 	for _, info := range infos {
+		if transportFromConnection(info.Connection) != model.TransportUSB {
+			continue
+		}
 		if info.UDID != "" {
 			usbSet[info.UDID] = true
+		}
+		if name := strings.ToLower(strings.TrimSpace(info.Name)); name != "" {
+			usbNames[name] = true
 		}
 	}
 	d.wirelessMu.Lock()
@@ -453,12 +567,6 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 		return nil, err
 	}
 	// Prefer the USB entry when the same phone is reachable both ways.
-	usbNames := map[string]bool{}
-	for _, info := range infos {
-		if name := strings.ToLower(strings.TrimSpace(info.Name)); name != "" {
-			usbNames[name] = true
-		}
-	}
 	infos = append(infos, wireless...)
 	devices := make([]model.Device, 0, len(infos))
 	seen := map[string]bool{}
@@ -483,10 +591,10 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 		if modelName == "" {
 			modelName = "iPhone"
 		}
-		if version == "" {
-			version = "27+"
+		osName := "iOS"
+		if version != "" {
+			osName = "iOS " + version
 		}
-		osName := "iOS " + version
 		major, _ := ParseVersion(version)
 		address := info.UDID
 		if transport == model.TransportWiFi {
@@ -513,19 +621,25 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 		}
 		if major >= 27 && d.PyMobile != "" {
 			dev.Capabilities.Mirror = true
+			dev.Capabilities.CoreDevice = true
 			dev.Capabilities.Control = true
 			dev.Capabilities.Audio = true
 			dev.Capabilities.Apps = true
 			dev.Capabilities.Clipboard = true
 			dev.Capabilities.Screenshot = true
+			if d.UxPlay != "" {
+				dev.Capabilities.AirPlay = true
+			}
 			note := "iOS 27+ CoreDevice: requires Developer Mode and a mounted Developer Disk Image"
 			if transport == model.TransportWiFi {
 				note = "Wireless CoreDevice over RemotePairing (Wi-Fi/hotspot). Keep the phone and computer on the same network; USB stays the fastest transport."
 			}
 			dev.Capabilities.Notes = append(dev.Capabilities.Notes, note)
 		} else if d.UxPlay != "" {
+			dev.Capabilities.Mirror = true
+			dev.Capabilities.AirPlay = true
 			dev.Capabilities.Notes = append(dev.Capabilities.Notes,
-				"Live CoreDevice mirroring needs iOS 27+. AirPlay fallback is available via UxPlay (passive, no remote control)")
+				"View-only AirPlay fallback via UxPlay (passive; no remote control) is available")
 		} else {
 			dev.Capabilities.Notes = append(dev.Capabilities.Notes,
 				"Live CoreDevice mirroring needs iOS 27+ and pymobiledevice3; install uxplay for passive AirPlay mirroring on older iOS")
@@ -633,6 +747,7 @@ func (d *Driver) EnableWireless(ctx context.Context, udid string) (string, error
 	d.wirelessMu.Lock()
 	d.wirelessAt = time.Time{}
 	d.wirelessCache = nil
+	d.wirelessAddr = map[string]string{}
 	d.wirelessMu.Unlock()
 	return strings.Join(msgs, "; "), nil
 }

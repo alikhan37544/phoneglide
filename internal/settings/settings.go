@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -201,13 +202,33 @@ func (s *Store) saveLocked(value Settings) error {
 	if err != nil {
 		return errors.New("cannot encode settings")
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+	dir := filepath.Dir(s.path)
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
 		return errors.New("cannot write settings")
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
+	tmpName := tmp.Name()
+	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return errors.New("cannot secure settings")
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		cleanup()
+		return errors.New("cannot write settings")
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return errors.New("cannot write settings")
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return errors.New("cannot write settings")
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		_ = os.Remove(tmpName)
 		return errors.New("cannot save settings")
 	}
+	_ = os.Chmod(s.path, 0o600)
 	return nil
 }

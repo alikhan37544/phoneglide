@@ -126,7 +126,7 @@ On startup (`src/main.rs`):
    - macOS: `~/Library/Application Support/phoneglide/token`
    - Windows: `%APPDATA%\phoneglide\token`
    - leading/trailing whitespace and newlines are trimmed.
-4. Opens the main window (`main`, 1280×860, title `PhoneGlide`) at
+4. Opens the main window (`main`, 1180×800, title `PhoneGlide`) at
    `http://127.0.0.1:17665/?token=<encoded token>` (or the `PHONEGLIDE_URL` base
    URL, loopback only).
 5. If the daemon cannot start or the token is missing, the main window shows the
@@ -179,12 +179,8 @@ if (inDesktopShell) {
     title: 'iPhone 12 mini',
   });
 
-  // Daemon connection details.
-  const info = await tauri.core.invoke('daemon_info');
-  // info = { base_url: "http://127.0.0.1:17665", token: "...", platform: "linux" | "macos" | "windows" }
-
-  // Gracefully quit the native app (stops a self-spawned daemon).
-  await tauri.core.invoke('quit_app');
+  // Daemon connection details are no longer exposed to remote UI pages;
+  // the UI only has `open_viewer` permission.
 }
 ```
 
@@ -192,10 +188,10 @@ Command reference:
 
 | Command | Arguments | Result / behavior |
 | --- | --- | --- |
-| `open_panel` | `{ panel: string, device: string }` | Validates `panel` in `apps, files, device, pair, bluetooth`; `device` is required for `apps`/`files`/`device` and omitted from the URL for `pair`/`bluetooth`. Rejects CR/LF/control characters and device strings over 256 characters. Builds `<base>/?token=...&panel=...&device=<percent-encoded>` (`device` omitted for pair/bluetooth). Reuses and focuses an existing window with the same panel+device (stable label `panel-<panel>-<fnv1a64(device)>`). Sizes: 1000×760 for apps/files/device, 560×680 for pair/bluetooth. Titles: `App drawer · PhoneGlide`, `Files · PhoneGlide`, `Device · PhoneGlide`, `Pair device · PhoneGlide`, `Bluetooth · PhoneGlide`. |
-| `open_viewer` | `{ url: string, title?: string }` | Accepts only `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...` with an explicit port 1–65535 (rejects https, other hosts, userinfo, control chars/whitespace, >4096 bytes). Opens a new 1100×800 window with label `viewer-<n>`; title is control-stripped, trimmed, capped at 160 chars, defaulting to `PhoneGlide Viewer`. |
-| `daemon_info` | none | Returns `{ base_url, token, platform }` (`platform` is Rust's `std::env::consts::OS`: `linux`, `macos`, or `windows`). Errors if startup failed. |
-| `quit_app` | none | Kills the daemon child if the shell spawned it, then exits the app. |
+| `open_panel` | `{ panel: string, device: string }` | Validates `panel` in `apps, files, device, pair, bluetooth`; `device` is required for `apps`/`files`/`device` and omitted from the URL for `pair`/`bluetooth`. Rejects CR/LF/control characters and device strings over 256 characters. Builds `<base>/?panel=...&device=<percent-encoded>#token=...` (`device` omitted for pair/bluetooth). Reuses and focuses an existing window with the same panel+device (stable label `panel-<panel>-<fnv1a64(device)>`). Sizes: 960×700 for apps/files/device, 520×620 for pair/bluetooth. Titles: `Apps · PhoneGlide`, `Files · PhoneGlide`, `Device · PhoneGlide`, `Pair device · PhoneGlide`, `Bluetooth · PhoneGlide`. |
+| `open_viewer` | `{ url: string, title?: string }` | Accepts only `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...` with an explicit port 1–65535 (rejects https, other hosts, userinfo, control chars/whitespace, >4096 bytes). Opens a new 1000×760 window with label `viewer-<n>`; title is control-stripped, trimmed, capped at 160 chars, defaulting to `PhoneGlide Viewer`. |
+| `quit_app` | none | Asks a self-spawned daemon to shut down gracefully, waits briefly, then force-terminates if needed and exits the app. Not granted to remote pages. |
+| `daemon_info` | none | Returns `{ base_url, token, platform }` for local tooling; **not granted** to remote web UI pages in the default capability. |
 
 `open_panel`'s title uses the middle dot `·` (U+00B7). Percent-encoding is
 implemented manually in `src/main.rs` (RFC 3986 unreserved set) and uses
@@ -210,12 +206,10 @@ uppercase hex, e.g. `android:192.168.1.8:43965` →
 - `app.windows: []`; the main window (and error window) is created in `setup`
   so the token can be injected into the URL.
 - `build.frontendDist: "dist"` embeds the bundled error page and placeholder.
-- `app.security.csp: null`: the main content is the daemon-served UI on its own
-  HTTP origin; leaving CSP unset avoids Tauri injecting a CSP that could block
-  the daemon UI's inline scripts/styles. The bundled error page has no remote
-  content. If you want to tighten this later, a CSP needs to allow the daemon
-  origin for scripts/styles/fonts/images and connections
-  (`http://127.0.0.1:17665`, `http://localhost:17665`).
+- `app.security.csp` is set to a restrictive policy that allows the daemon UI's
+  inline styles/scripts, local fonts/images, loopback HTTP/WebSocket calls, and
+  the iOS viewer iframe origins. The daemon also sends security headers/CSP on
+  every response. Only `allow-open-viewer` is granted to remote UI pages.
 - `bundle.active: true` with PNG/ICO/ICNS icon paths.
 
 Custom commands in Tauri 2 need ACL permissions when an app manifest is used.
@@ -224,8 +218,8 @@ Custom commands in Tauri 2 need ACL permissions when an app manifest is used.
 "daemon_info", "quit_app"])`. `tauri-build` generates
 `allow-open-panel`, `allow-open-viewer`, `allow-daemon-info`, and
 `allow-quit-app` under `permissions/autogenerated/` (generated at build time;
-ignored via `.gitignore`). `capabilities/default.json` grants `core:default`
-plus those four permissions, with:
+ignored via `.gitignore`). `capabilities/default.json` grants only
+`allow-open-viewer` to remote UI pages, with:
 
 - `windows: ["*"]` so the main window, deterministic `panel-*` windows, and
   `viewer-*` windows are covered.
@@ -276,7 +270,7 @@ The Tauri shell behaves like a proper desktop app, not just a browser wrapper:
 - **System tray** — tray icon with **Show PhoneGlide** and **Quit PhoneGlide**. Left-clicking the tray icon reveals the main window. When a tray is available, closing the main window hides it to the tray so mirror/app sessions and the daemon keep running; use **Quit PhoneGlide** (tray, menu, or `Ctrl/Cmd+Q`) to stop the daemon and exit.
 - **Native menu** — Show PhoneGlide (`Cmd/Ctrl+Shift+O`), Reload (`Cmd/Ctrl+R`), Toggle Fullscreen (`F11`), Quit (`Cmd/Ctrl+Q`).
 - **Native workspace windows** — app drawer, files, device, iOS viewer, and future panels open as real Tauri windows through `open_panel` / `open_viewer`.
-- **Themes** — the embedded UI defaults to the Apple-inspired Light theme with Auto, Dark, and Sticker Book options; choices persist per app webview.
+- **Themes** — the embedded UI defaults to the Precision Light theme with Auto, Dark, Aurora, Ember, and Sticker Book options; choices persist per app webview.
 - **Release bundles** — `.github/workflows/release.yml` builds the daemon and desktop shell on Linux, Windows, and macOS, stages the daemon beside the desktop executable, and attaches archives to tagged GitHub releases.
 
 Linux tray support uses libayatana-appindicator (installed by the release workflow). On desktops without a tray host the shell logs a warning and keeps the normal close-to-quit behavior.

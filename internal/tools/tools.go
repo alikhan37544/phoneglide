@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -12,16 +13,21 @@ import (
 	"github.com/alikhan37544/phoneglide/internal/model"
 )
 
-// Resolve returns the configured binary if non-empty, otherwise searches PATH.
+// Resolve returns the configured binary if it is a runnable file, otherwise
+// searches PATH. Missing overrides resolve to "" so callers never report a
+// nonexistent tool as installed.
 func Resolve(envName, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
-		if _, err := os.Stat(value); err == nil {
-			return value
-		}
 		if resolved, err := exec.LookPath(value); err == nil {
 			return resolved
 		}
-		return value
+		if info, err := os.Stat(value); err == nil && isExecutable(info) {
+			if abs, absErr := filepath.Abs(value); absErr == nil {
+				return abs
+			}
+			return value
+		}
+		return ""
 	}
 	if resolved, err := exec.LookPath(fallback); err == nil {
 		return resolved
@@ -29,15 +35,22 @@ func Resolve(envName, fallback string) string {
 	return ""
 }
 
+func isExecutable(info os.FileInfo) bool {
+	if info == nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
 func Look(envName, fallback string) (string, bool) {
 	path := Resolve(envName, fallback)
 	if path == "" {
 		return "", false
 	}
-	if _, err := exec.LookPath(path); err == nil {
-		return path, true
-	}
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+	if info, err := os.Stat(path); err == nil && isExecutable(info) {
 		return path, true
 	}
 	return path, false

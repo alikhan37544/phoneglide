@@ -2,12 +2,14 @@
 
 Base URL: `http://127.0.0.1:17665`
 
-Every `/api/*` request requires the token from `<config>/phoneglide/token` (or the `token` query parameter used by `phoneglide serve --open`), either as:
+Every `/api/*` request requires the token from `<config>/phoneglide/token` (or `PHONEGLIDE_TOKEN` with at least 16 characters), either as:
 
-- `X-PhoneGlide-Token: <token>` header (preferred), or
-- `?token=<token>` query parameter (for initial browser bootstrap and file downloads).
+- `X-PhoneGlide-Token: <token>` header (preferred; required for POST/PATCH/PUT/DELETE), or
+- `?token=<token>` query parameter for safe GET/HEAD reads, downloads, and the iOS viewer WebSocket upgrade.
 
-Unless noted, responses are `application/json`. Errors are `{"error":"human readable message"}` with a non-2xx status.
+Unauthenticated `POST /api/bootstrap` exchanges a short-lived, single-use ticket (normally delivered in the `#bootstrap=` fragment by `phoneglide serve --open`) for the API token. `POST /api/shutdown` is authenticated and asks the daemon to exit gracefully (used by the desktop shell). The UI also accepts a `#token=<token>` URL fragment and removes it from history immediately.
+
+Mutating requests from a browser include `Origin`; cross-origin mutations are rejected with 403. Responses include security headers (CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`). Unless noted, responses are `application/json`. Errors are `{"error":"human readable message"}` with a non-2xx status; unknown `/api/*` paths return JSON 404.
 
 Device IDs are stable strings of the form `android:<serial>` or `ios:<udid>`. They may contain `:` and `.`; URL-encode them in paths.
 
@@ -33,11 +35,13 @@ Device IDs are stable strings of the form `android:<serial>` or `ios:<udid>`. Th
     "virtual_display": true,
     "apps": true,
     "files": true,
-    "clipboard": true,
+    "clipboard": false,
     "audio": true,
     "wireless": true,
     "bluetooth": true,
-    "screenshot": false,
+    "screenshot": true,
+    "airplay": false,               // iOS: UxPlay fallback available
+    "coredevice": true,             // iOS: CoreDevice services available
     "notes": ["Virtual displays require Android 10+"]
   }
 }
@@ -47,16 +51,17 @@ Device IDs are stable strings of the form `android:<serial>` or `ios:<udid>`. Th
   "id": "s-1a2b3c",
   "device_id": "android:192.168.1.8:43965",
   "driver": "android",
-  "kind": "app",                 // mirror | app | desktop | ios-mirror | airplay
+  "kind": "app",                 // mirror | app | desktop | ios-mirror | ios-native | airplay
   "title": "PhoneGlide — Firefox",
   "package": "org.mozilla.firefox",
   "state": "running",            // starting | running | exited | error
   "pid": 4242,
-  "url": "",                     // non-empty for web viewer sessions (ios-mirror)
+  "url": "",                     // viewer URL for iOS sessions
   "port": 0,
+  "quality": "auto",
   "error": "",
   "created_at": "2026-12-31T14:30:00Z",
-  "ended_at": "0001-01-01T00:00:00Z"
+  "ended_at": "2026-12-31T15:00:00Z" // omitted while active
 }
 
 // App
@@ -74,14 +79,34 @@ Returns everything the UI needs to render:
   "devices": [],
   "sessions": [],
   "platform": "linux",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "tools": { "adb": true, "scrcpy": true, "pymobiledevice3": true, "uxplay": false, "bluetoothctl": true, "nmcli": true },
   "discovery": {
     "mdns": [ { "name": "adb-...", "type": "_adb-tls-connect._tcp", "address": "192.168.1.8:43965" } ],
     "mdns_error": ""
-  }
+  },
+  "saved_endpoints": ["192.168.1.8:43965"]
 }
 ```
+
+`saved_endpoints` lists remembered Android wireless addresses; they are retried
+on startup, on refresh, and in the background, and stale wireless-debugging
+ports are refreshed via mDNS on the same host.
+
+### `GET /api/health`
+
+Returns `{"ok":true,"version":"1.1.0"}`. Requires auth.
+
+### `GET /api/devices/{id}/screenshot`
+
+Returns raw `image/png` bytes for the device screenshot (the response is
+validated as PNG). Requires auth and the `screenshots` feature.
+
+### `GET /api/ios-viewer/{id}/ws`
+
+WebSocket bridge for the native iOS viewer (`ios-native` sessions). Pass the
+token as `?token=` (browser WebSocket headers are not configurable). The server
+checks the Origin and session state before upgrading.
 
 ### `POST /api/refresh`
 
@@ -93,7 +118,7 @@ Every major feature can be turned on or off globally. Disabled features are remo
 
 ### `GET /api/settings`
 
-Returns the persisted settings:
+Returns settings plus `ios_decoder` and `mirror_quality` (the example above is abbreviated). `saved_endpoints` live in `/api/state`.
 
 ```json
 {
@@ -117,7 +142,7 @@ Returns the persisted settings:
 
 ### `PATCH /api/settings`
 
-Body: `{"features":{"control":false,"multi_window":false},"ios_decoder":"native","mirror_quality":"auto"}`. All fields are optional; features are partial, unknown names and invalid values return 400. `ios_decoder` accepts `native` (default), `webcodecs`, or `auto`. `mirror_quality` accepts `auto` (default; adaptive), `high_fps`, `balanced`, `sharp`, or `data_saver`. Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
+Body: `{"features":{"control":false,"multi_window":false},"ios_decoder":"native","mirror_quality":"auto"}`. All fields are optional; features are partial, unknown names and invalid values return 400. `ios_decoder` accepts `native` (default), `webcodecs`, or `auto`. `mirror_quality` accepts `auto` (default), `high_fps`, `balanced`, `sharp`, or `data_saver`. Changing `mirror_quality` restarts active Android scrcpy sessions with the new quality arguments and updates new/active iPhone streams. Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
 
 ### `GET /api/devices/{id}/orientation`
 

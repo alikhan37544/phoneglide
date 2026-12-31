@@ -6,11 +6,58 @@ milestone has a scope, a definition of done, and testing gates. Dates are
 deliberately omitted; milestones are sequential and can overlap only when the
 testing gates of the earlier milestone stay green.
 
-> **Status honesty:** the repository is at the bootstrap stage. The
-> architecture ([ARCHITECTURE.md](ARCHITECTURE.md)) and HTTP API contract
-> ([API.md](API.md)) are defined, but the roadmap below describes target
-> scope, not shipped features. Check items off only when the stated definition
-> of done and testing gate pass on the hardware in [TESTING.md](TESTING.md).
+> **Status (PhoneGlide 1.1.0):** PhoneGlide 1.0.0 shipped the local daemon,
+> web UI, Tauri shell, Android mirroring/app windows, iOS 27+ CoreDevice
+> mirroring, and packages for Linux, Windows, and macOS. Version 1.1.0 focuses
+> on trust, reliability, remembered-device reconnect, Android quality updates,
+> and UI/accessibility polish. The milestone sections below remain the full
+> product roadmap: shipped items are called out in their section, and open
+> items are tracked in [ACTION_PLAN.md](ACTION_PLAN.md). Check items off only
+> when the definition of done and testing gate pass on the hardware in
+> [TESTING.md](TESTING.md).
+
+## Shipped in 1.1.0 — reliability, reconnect, and quality updates
+
+- **Security/trust hardening:** loopback-only `serve` by default (explicit
+  `--allow-remote` opt-in), token no longer logged, one-time browser bootstrap
+  tickets, fragment-based token handoff, query tokens limited to safe reads/WS,
+  Origin checks for mutations, security headers/CSP, `Handler()` auth wrapper,
+  JSON 404/405 fallback for unknown API routes.
+- **Token/config hygiene:** existing token files repaired to `0600`, atomic
+  temp-file writes with sync for tokens/settings, executable/permission checks
+  for tool overrides, minimum `PHONEGLIDE_TOKEN` length.
+- **Android mirror quality updates:** changing **Mirror quality** now restarts
+  active Android scrcpy windows with the new `--max-size`, `--video-bit-rate`,
+  and `--max-fps` arguments instead of only applying to future windows; the
+  active window is reused when quality is unchanged.
+- **Remembered devices and reconnect:** saved wireless endpoints are persisted,
+  retried on startup, on Refresh, and in a background loop; if a phone's
+  Android wireless-debugging port changed, matching mDNS services on the same
+  host are used and the saved endpoint is updated. The UI shows offline saved
+  endpoints under **Remembered** and in Add device → Direct connect. iOS
+  RemotePairing discovery now uses Bonjour on every platform and refreshes its
+  cache during Enable Wi-Fi.
+- **Lifecycle and launch fixes:** atomic session launch reservation prevents
+  duplicate windows, process groups and `WaitDelay` clean up child sessions,
+  failed launches return errors instead of HTTP 201 success, startup failure
+  reasons are preserved, and the desktop shell asks the daemon to shut down
+  gracefully before falling back to killing it.
+- **iOS capability honesty:** AirPlay-only iPhones now report a usable mirror
+  fallback when UxPlay is installed, feature toggles gate iOS control/apps/
+  audio paths, unknown versions no longer fabricate `27+`, and CoreDevice
+  requirements are checked before advertising capabilities.
+- **First-run and UX polish:** clearer empty/error states, remembered devices
+  UI, mobile overlay accessible labels, safer modals/iframes, focus and
+  contrast fixes, Sticker Book z-index/skip-link fixes, and iOS viewer/token
+  bootstrap support.
+- **Release engineering:** version 1.1.0; release notes and docs updated.
+
+## Remaining roadmap focus (next planned milestones)
+
+The highest-priority open items are tracked in [ACTION_PLAN.md](ACTION_PLAN.md):
+automatic updates and signed/notarized releases, Windows/macOS CI and
+packaging smoke tests, clipboard/screenshot UI actions, drag-and-drop uploads,
+companion apps, notification mirroring, and deeper VNC/streaming hardening.
 
 ## Principles
 
@@ -176,7 +223,15 @@ network topologies where direct connections are impossible.
   bootstrap to get an IP connection, not a screen transport.
 - **Stored endpoints:** persist the last known wireless ADB endpoint per
   device (address, port, transport, last seen) and attempt reconnect with
-  backoff; never store pairing private keys; allow forget/prune.
+  backoff; never store pairing private keys; allow forget/prune. **Shipped in
+  1.1.0:** saved endpoints reconnect at startup, on Refresh, and on a 15-second
+  background retry; stale Android wireless-debugging ports are refreshed from
+  mDNS on the same host; remembered offline endpoints are listed in the UI.
+  **Still open:** per-device last-seen metadata, explicit Forget action, and
+  iOS wireless device records beyond RemotePairing discovery.
+- **Android mirror quality updates:** changing the mirror quality profile
+  restarts active Android scrcpy windows with the updated
+  `--max-size`/`--video-bit-rate`/`--max-fps` arguments. **Shipped in 1.1.0.**
 - **Android 11+ wireless debugging quirks:** pairing port differs from
   connect port; ports change after reboot/toggling; "Wireless debugging"
   must stay enabled; mDNS may be blocked on some networks; keep explicit

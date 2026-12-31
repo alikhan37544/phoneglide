@@ -112,6 +112,8 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	stopClose := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stopClose()
 
 	ctrl := &iosStreamControl{profile: stream.NormalizeProfile(s.core.Settings().MirrorQuality)}
 
@@ -145,15 +147,24 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 			}
 			switch msg.Type {
 			case "pointer":
+				if !s.core.Settings().Features.Control {
+					continue
+				}
 				width, height := client.Size()
 				x := int(math.Round(clamp01(msg.X) * float64(maxInt(width-1, 0))))
 				y := int(math.Round(clamp01(msg.Y) * float64(maxInt(height-1, 0))))
 				_ = client.Pointer(x, y, msg.Buttons)
 			case "key":
+				if !s.core.Settings().Features.Control {
+					continue
+				}
 				if msg.KeySym != 0 {
 					_ = client.Key(msg.KeySym, msg.Down)
 				}
 			case "home":
+				if !s.core.Settings().Features.Control {
+					continue
+				}
 				width, height := client.Size()
 				_ = client.Pointer(width/2, height/2, 4)
 				_ = client.Pointer(width/2, height/2, 0)

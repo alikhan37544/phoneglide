@@ -55,6 +55,8 @@ func Load() (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else if len(token) < 16 {
+		return nil, errors.New("PHONEGLIDE_TOKEN must be at least 16 characters")
 	}
 	cfg.Token = token
 	return cfg, nil
@@ -64,6 +66,9 @@ func loadOrCreateToken(path string) (string, error) {
 	if data, err := os.ReadFile(path); err == nil {
 		token := strings.TrimSpace(string(data))
 		if len(token) >= 16 {
+			if info, statErr := os.Stat(path); statErr == nil && info.Mode().Perm() != 0o600 {
+				_ = os.Chmod(path, 0o600)
+			}
 			return token, nil
 		}
 	}
@@ -72,12 +77,31 @@ func loadOrCreateToken(path string) (string, error) {
 		return "", errors.New("cannot generate API token")
 	}
 	token := hex.EncodeToString(buf)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(token+"\n"), 0o600); err != nil {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".token-*.tmp")
+	if err != nil {
 		return "", errors.New("cannot write API token")
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	tmpName := tmp.Name()
+	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return "", errors.New("cannot secure API token")
+	}
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		cleanup()
+		return "", errors.New("cannot write API token")
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return "", errors.New("cannot write API token")
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", errors.New("cannot write API token")
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
 		return "", errors.New("cannot install API token")
 	}
 	_ = os.Chmod(path, 0o600)

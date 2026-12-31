@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alikhan37544/phoneglide/internal/ios"
 	"github.com/alikhan37544/phoneglide/internal/model"
 )
 
@@ -62,6 +63,8 @@ func (r *ringBuffer) LastLine() string {
 
 type sessionEntry struct {
 	session model.Session
+	req     model.SessionRequest
+	dev     model.Device
 	cancel  context.CancelFunc
 	done    chan struct{}
 	output  *ringBuffer
@@ -69,9 +72,27 @@ type sessionEntry struct {
 }
 
 func newSessionID() string {
-	buf := make([]byte, 4)
-	_, _ = rand.Read(buf)
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("s-%d", time.Now().UnixNano())
+	}
 	return "s-" + hex.EncodeToString(buf)
+}
+
+func (c *Core) reserveLaunch(key string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.launching[key] {
+		return errors.New("a session for this device is already starting")
+	}
+	c.launching[key] = true
+	return nil
+}
+
+func (c *Core) releaseLaunch(key string) {
+	c.mu.Lock()
+	delete(c.launching, key)
+	c.mu.Unlock()
 }
 
 func (c *Core) ListSessions() []model.Session {
@@ -109,6 +130,14 @@ func (c *Core) StopSession(id string) error {
 	if !ok {
 		c.mu.Unlock()
 		return fmt.Errorf("session %q not found", id)
+	}
+	/* A session that has already exited/failed is dismissed (removed from the
+	   list) by the next stop request; active sessions are stopped first and
+	   remain visible as ended until dismissed. */
+	if e.session.State == model.SessionExited || e.session.State == model.SessionError {
+		delete(c.sessions, id)
+		c.mu.Unlock()
+		return nil
 	}
 	done := e.done
 	cancel := e.cancel
@@ -157,6 +186,11 @@ func (c *Core) Close() {
 		select {
 		case <-e.done:
 		case <-time.After(2 * time.Second):
+			forceKillCommand(e.cmd)
+			select {
+			case <-e.done:
+			case <-time.After(1 * time.Second):
+			}
 		}
 	}
 }
@@ -176,23 +210,43 @@ func (c *Core) StartSession(ctx context.Context, req model.SessionRequest) (*mod
 		req.Kind = model.KindMirror
 	}
 	f := c.features()
-	if (req.Kind == model.KindMirror || req.Kind == model.KindIOSMirror || req.Kind == model.KindIOSNative) && dev.Driver == model.DriverIOS {
-		// Resolve the iOS mirror strategy: CoreDevice on iOS 27+ when enabled,
-		// AirPlay otherwise. CoreDevice sessions use either the built-in
-		// server-decoded viewer (native, works in every browser) or
-		// pymobiledevice3 serve-web (browser HEVC WebCodecs).
-		if iosSupportsCoreDevice(dev.OS) && f.IOSCoreDevice {
-			if c.resolveIOSDecoder(req.Options.Decoder) == "webcodecs" {
-				req.Kind = model.KindIOSMirror
-			} else {
-				req.Kind = model.KindIOSNative
-			}
-		} else {
-			req.Kind = model.KindAirPlay
+	if dev.Driver == model.DriverIOS && req.Kind == model.KindAirPlay {
+		if !f.AirPlay {
+			return nil, errors.New("AirPlay mirroring is disabled in Settings → Features")
 		}
-	}
-	if !f.Mirror {
-		return nil, errors.New("mirroring is disabled in Settings → Features")
+		if !dev.Capabilities.AirPlay {
+			return nil, errors.New("AirPlay mirroring needs UxPlay installed on the host")
+		}
+	} else {
+		iosMirrorKind := req.Kind == model.KindMirror || req.Kind == model.KindIOSMirror || req.Kind == model.KindIOSNative
+		if !f.Mirror {
+			return nil, errors.New("mirroring is disabled in Settings → Features")
+		}
+		if iosMirrorKind && dev.Driver == model.DriverIOS {
+			coreDeviceReady := iosSupportsCoreDevice(dev.OS) && f.IOSCoreDevice && dev.Capabilities.CoreDevice
+			if req.Kind == model.KindIOSMirror || req.Kind == model.KindIOSNative {
+				if !coreDeviceReady {
+					return nil, errors.New("iOS CoreDevice mirroring requires iOS 27+ and pymobiledevice3")
+				}
+				if req.Kind == model.KindIOSNative {
+					req.Kind = model.KindIOSNative
+				} else if c.resolveIOSDecoder(req.Options.Decoder) == "webcodecs" {
+					req.Kind = model.KindIOSMirror
+				} else {
+					req.Kind = model.KindIOSNative
+				}
+			} else if coreDeviceReady {
+				if c.resolveIOSDecoder(req.Options.Decoder) == "webcodecs" {
+					req.Kind = model.KindIOSMirror
+				} else {
+					req.Kind = model.KindIOSNative
+				}
+			} else if f.AirPlay && dev.Capabilities.AirPlay {
+				req.Kind = model.KindAirPlay
+			} else {
+				return nil, errors.New("iOS mirroring requires iOS 27+ with CoreDevice or the AirPlay fallback")
+			}
+		}
 	}
 	if !f.Audio {
 		req.Options.NoAudio = true
@@ -209,12 +263,7 @@ func (c *Core) StartSession(ctx context.Context, req model.SessionRequest) (*mod
 
 func iosSupportsCoreDevice(osName string) bool {
 	version := strings.TrimPrefix(osName, "iOS ")
-	parts := strings.Split(version, ".")
-	if len(parts) == 0 {
-		return false
-	}
-	var major int
-	_, _ = fmt.Sscanf(parts[0], "%d", &major)
+	major, _ := ios.ParseVersion(version)
 	return major >= 27
 }
 
@@ -356,7 +405,17 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 	if c.android.Scrcpy == "" {
 		return nil, errors.New("scrcpy is not installed or not on PATH; install scrcpy 5.x")
 	}
-	// Reuse an already running window instead of spawning duplicates.
+	launchKey := fmt.Sprintf("android|%s|%s|%s", dev.ID, req.Kind, req.Package)
+	if err := c.reserveLaunch(launchKey); err != nil {
+		return nil, err
+	}
+	defer c.releaseLaunch(launchKey)
+
+	currentQuality := c.settings.Get().MirrorQuality
+	// Reuse an already running window instead of spawning duplicates. If the
+	// mirror quality changed, restart the active window so scrcpy receives the
+	// new --max-size/--video-bit-rate/--max-fps arguments.
+	var stale []*sessionEntry
 	c.mu.Lock()
 	for _, e := range c.sessions {
 		if e.session.DeviceID != dev.ID || e.session.Kind != req.Kind {
@@ -364,20 +423,26 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 		}
 		if (e.session.State == model.SessionStarting || e.session.State == model.SessionRunning) &&
 			(req.Kind != model.KindApp || e.session.Package == req.Package) {
-			existing := e.session
-			c.mu.Unlock()
-			return &existing, nil
+			if e.session.Quality == currentQuality {
+				existing := e.session
+				c.mu.Unlock()
+				return &existing, nil
+			}
+			stale = append(stale, e)
 		}
 	}
 	c.mu.Unlock()
+	for _, old := range stale {
+		c.stopAndRemoveEntry(old)
+	}
 	f := c.features()
-	if req.Kind == model.KindApp && !f.MultiWindow {
-		return nil, errors.New("multi-window app mode is disabled in Settings → Features")
+	if req.Kind == model.KindApp && (!f.MultiWindow || !f.Apps) {
+		return nil, errors.New("app windows are disabled in Settings → Features")
 	}
 	if req.Kind == model.KindDesktop && (!f.MultiWindow || !f.VirtualDisplay) {
 		return nil, errors.New("desktop virtual displays are disabled in Settings → Features")
 	}
-	args, err := buildAndroidArgs(dev, req, c.settings.Get().MirrorQuality)
+	args, err := buildAndroidArgs(dev, req, currentQuality)
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +450,67 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 		args = append(args, "--no-control")
 	}
 	return c.startProcess(dev, req, c.android.Scrcpy, args, "", 0, false)
+}
+
+func (c *Core) stopAndRemoveEntry(e *sessionEntry) {
+	if e == nil {
+		return
+	}
+	e.cancel()
+	select {
+	case <-e.done:
+	case <-time.After(2 * time.Second):
+		forceKillCommand(e.cmd)
+		select {
+		case <-e.done:
+		case <-time.After(1 * time.Second):
+		}
+	}
+	c.mu.Lock()
+	delete(c.sessions, e.session.ID)
+	c.mu.Unlock()
+}
+
+// restartAndroidSessionsForQuality restarts active Android scrcpy sessions so
+// quality edits (max size, bitrate, FPS) take effect immediately instead of
+// only for future windows.
+func (c *Core) restartAndroidSessionsForQuality(quality string) {
+	f := c.features()
+	if !f.Mirror {
+		return
+	}
+	c.mu.Lock()
+	var old []*sessionEntry
+	for _, e := range c.sessions {
+		if e.session.Driver != model.DriverAndroid {
+			continue
+		}
+		if e.session.State != model.SessionStarting && e.session.State != model.SessionRunning {
+			continue
+		}
+		if e.session.Quality == quality {
+			continue
+		}
+		if e.session.Kind == model.KindApp && (!f.MultiWindow || !f.Apps) {
+			continue
+		}
+		if e.session.Kind == model.KindDesktop && (!f.MultiWindow || !f.VirtualDisplay) {
+			continue
+		}
+		old = append(old, e)
+	}
+	c.mu.Unlock()
+	if len(old) == 0 {
+		return
+	}
+	for _, e := range old {
+		req := e.req
+		dev := e.dev
+		c.stopAndRemoveEntry(e)
+		// Best-effort: if restarting fails, the updated setting still applies
+		// to the next window the user opens.
+		_, _ = c.startAndroidSession(req, dev)
+	}
 }
 
 func (c *Core) activeSessionFor(deviceID, kind string) (model.Session, bool) {
@@ -403,7 +529,7 @@ func (c *Core) activeIOSSession(deviceID string) (model.Session, bool) {
 	defer c.mu.Unlock()
 	for _, e := range c.sessions {
 		kind := e.session.Kind
-		if e.session.DeviceID == deviceID && (kind == model.KindIOSMirror || kind == model.KindIOSNative) &&
+		if e.session.DeviceID == deviceID && (kind == model.KindIOSMirror || kind == model.KindIOSNative || kind == model.KindAirPlay) &&
 			(e.session.State == model.SessionStarting || e.session.State == model.SessionRunning) {
 			return e.session, true
 		}
@@ -431,8 +557,13 @@ func (c *Core) resolveIOSDecoder(override string) string {
 }
 
 func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
+	launchKey := "ios|" + dev.ID
+	if err := c.reserveLaunch(launchKey); err != nil {
+		return nil, err
+	}
+	defer c.releaseLaunch(launchKey)
 	if existing, ok := c.activeIOSSession(dev.ID); ok {
-		// iOS allows only one foreground mirror stream per phone. Return the
+		// iOS allows only one foreground mirror/stream per phone. Return the
 		// running session so the UI can reopen it instead of opening another.
 		return &existing, nil
 	}
@@ -527,6 +658,7 @@ func waitPort(ctx context.Context, addr string, timeout time.Duration) bool {
 func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin string, args []string, url string, port int, waitForViewer bool) (*model.Session, error) {
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(sessionCtx, bin, args...)
+	configureProcessGroup(cmd)
 	output := &ringBuffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
@@ -553,6 +685,8 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 			Quality:   c.settings.Get().MirrorQuality,
 			CreatedAt: now,
 		},
+		req:    req,
+		dev:    dev,
 		cancel: cancel,
 		done:   make(chan struct{}),
 		output: output,
@@ -565,7 +699,12 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 	if c.closed {
 		c.mu.Unlock()
 		cancel()
+		forceKillCommand(cmd)
+		_ = cmd.Wait()
 		return nil, errors.New("daemon is shutting down")
+	}
+	for c.sessions[entry.session.ID] != nil {
+		entry.session.ID = newSessionID()
 	}
 	c.sessions[entry.session.ID] = entry
 	c.pruneSessionsLocked()
@@ -580,8 +719,12 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 		if ok {
 			e.session.EndedAt = &ended
 			if sessionCtx.Err() != nil {
-				e.session.State = model.SessionExited
-				e.session.Error = ""
+				// Keep an explicit startup failure reason instead of
+				// overwriting it with a generic "exited" state.
+				if !(e.session.State == model.SessionError && e.session.Error != "") {
+					e.session.State = model.SessionExited
+					e.session.Error = ""
+				}
 			} else if err != nil {
 				e.session.State = model.SessionError
 				line := output.LastLine()

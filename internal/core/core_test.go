@@ -1,9 +1,18 @@
 package core
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/alikhan37544/phoneglide/internal/android"
+	"github.com/alikhan37544/phoneglide/internal/connect"
+	"github.com/alikhan37544/phoneglide/internal/ios"
 	"github.com/alikhan37544/phoneglide/internal/model"
+	"github.com/alikhan37544/phoneglide/internal/settings"
 )
 
 func androidDevice() model.Device {
@@ -124,5 +133,89 @@ func TestValidateAddress(t *testing.T) {
 func TestIOSVersionDetection(t *testing.T) {
 	if !iosSupportsCoreDevice("iOS 27.3.1") || iosSupportsCoreDevice("iOS 18.7") || iosSupportsCoreDevice("") {
 		t.Fatal("iOS version support mismatch")
+	}
+}
+
+type fakeConnectRunner struct {
+	mdns string
+}
+
+func (f *fakeConnectRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if len(args) >= 2 && args[0] == "mdns" {
+		return []byte(f.mdns), nil
+	}
+	if len(args) >= 2 && args[0] == "connect" {
+		if args[1] == "192.168.1.50:41305" {
+			return []byte("failed to connect to '192.168.1.50:41305'"), errors.New("exit status 1")
+		}
+		if args[1] == "192.168.1.50:45678" {
+			return []byte("connected to 192.168.1.50:45678"), nil
+		}
+		return []byte("failed"), errors.New("exit status 1")
+	}
+	return nil, nil
+}
+
+func TestReconnectSavedResolvesStalePortViaMDNS(t *testing.T) {
+	dir := t.TempDir()
+	settingsPath := filepath.Join(dir, "settings.json")
+	c := &Core{
+		android:     android.New("", ""),
+		ios:         ios.New("", "", "", ""),
+		androidConn: connect.Android{ADB: "adb", Runner: &fakeConnectRunner{mdns: "List of discovered mdns services\nadb-phone-abc _adb-tls-connect._tcp 192.168.1.50:45678\n"}},
+		saved:       connect.SavedEndpoints{Path: filepath.Join(dir, "endpoints.json")},
+		settings:    settings.NewStore(settingsPath),
+		sessions:    map[string]*sessionEntry{},
+		launching:   map[string]bool{},
+	}
+	if err := c.addSaved("192.168.1.50:41305"); err != nil {
+		t.Fatal(err)
+	}
+	c.ReconnectSaved(context.Background())
+	got := c.savedList()
+	if len(got) != 1 || got[0] != "192.168.1.50:45678" {
+		t.Fatalf("saved endpoints after reconnect = %v, want updated mDNS port", got)
+	}
+}
+
+func TestAndroidQualityChangeRestartsActiveSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-scrcpy.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &Core{
+		android:   android.New("", script),
+		settings:  settings.NewStore(filepath.Join(dir, "settings.json")),
+		sessions:  map[string]*sessionEntry{},
+		launching: map[string]bool{},
+	}
+	dev := androidDevice()
+	dev.Transport = model.TransportUSB
+	req := model.SessionRequest{DeviceID: dev.ID, Kind: model.KindMirror}
+	first, err := c.startAndroidSession(req, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quality := "data_saver"
+	if _, err := c.UpdateSettingsAll(nil, nil, &quality); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	sessions := c.ListSessions()
+	if len(sessions) != 1 {
+		t.Fatalf("sessions after quality restart = %d (%+v), want 1", len(sessions), sessions)
+	}
+	if sessions[0].Quality != "data_saver" {
+		t.Fatalf("quality = %q, want data_saver", sessions[0].Quality)
+	}
+	if sessions[0].ID == first.ID {
+		t.Fatalf("expected a restarted session id, still %q", first.ID)
+	}
+	if sessions[0].State != model.SessionRunning {
+		t.Fatalf("state = %q, want running", sessions[0].State)
 	}
 }

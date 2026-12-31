@@ -78,18 +78,21 @@ const MIRROR_QUALITY_OPTIONS = [
   ['sharp', 'Sharp'],
   ['data_saver', 'Data saver'],
 ];
-function androidMirrorSpec(profile, transport) {
+function androidMirrorSpec(profile, transport, includeProfile) {
   const key = MIRROR_QUALITY_LABELS[profile] ? profile : 'auto';
   const wireless = transport === 'wifi' || transport === 'bluetooth';
+  let label = MIRROR_QUALITY_LABELS[key] || 'Adaptive';
+  let spec;
   switch (key) {
-    case 'high_fps': return 'High FPS · 1600 px · 12 Mbps · 120 fps';
-    case 'balanced': return 'Balanced · 1280 px · 4 Mbps · 60 fps';
-    case 'sharp': return 'Sharp · 1920 px · 12 Mbps · 60 fps';
-    case 'data_saver': return 'Data saver · 720 px · 800 kbps · 30 fps';
-    default: return wireless ? 'Adaptive · 1280 px · 4 Mbps · 60 fps' : 'Adaptive · full size · 8 Mbps · 60 fps';
+    case 'high_fps': spec = '1600 px · 12 Mbps · 120 fps'; break;
+    case 'balanced': spec = '1280 px · 4 Mbps · 60 fps'; break;
+    case 'sharp': spec = '1920 px · 12 Mbps · 60 fps'; break;
+    case 'data_saver': spec = '720 px · 800 kbps · 30 fps'; break;
+    default: spec = wireless ? '1280 px · 4 Mbps · 60 fps' : 'full size · 8 Mbps · 60 fps'; break;
   }
+  return includeProfile === false ? spec : `${label} · ${spec}`;
 }
-const STATE_LABELS = { online: 'Online', offline: 'Offline', unauthorized: 'Unauthorized', pairing: 'Pairing', error: 'Error' };
+const STATE_LABELS = { online: 'Online', offline: 'Offline', unauthorized: 'Unauthorized', pairing: 'Pairing', starting: 'Starting', running: 'Running', exited: 'Exited', stopped: 'Stopped', error: 'Error' };
 
 const MARQUEE_ITEMS = ['Mirror', 'Multi-window', 'App drawer', 'Files', 'Wi-Fi', 'USB', 'Bluetooth', 'Desktop mode', 'Pair wireless', 'One desktop, every phone'];
 
@@ -134,6 +137,10 @@ const ICONS = {
   moon: '<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/>',
   auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  command: '<path d="M8 8h8v8H8z"/><path d="M8 8V6a2 2 0 1 0-2 2h2M16 8V6a2 2 0 1 1 2 2h-2M8 16v2a2 2 0 1 1-2-2h2M16 16v2a2 2 0 1 0 2-2h-2"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+  aurora: '<path d="M3.5 16.5c2.8-5.5 5.6-5.5 8.5-2s5.7 3.5 8.5-2"/><path d="M3.5 20c2.8-3.8 5.6-3.8 8.5-1s5.7 2.4 8.5-1"/><path d="M4.5 11.5c2.6-4.5 4.8-4.5 7.5-2s5 2.6 7.5-1.8"/><path d="M17.5 3.5v2M16.5 4.5h2"/>',
+  flame: '<path d="M12 21.5c3.9 0 6.8-2.8 6.8-6.7 0-2.8-1.7-4.8-3.8-6.8.2 2.1-.7 3.4-1.9 4.2.2-3.9-1.8-7-5.1-9.7 0 4-1.6 6.3-2.7 8.7-.9 2.1-.6 4.3.4 6.9 1 2.1 3.4 3.4 6.3 3.4Z"/><path d="M12 21.5c-1.7 0-3-1.4-3-3.2 0-1.8 1.4-2.7 2.2-4.3 1.4 1.3 3.8 2.3 3.8 4.5 0 1.6-1.3 3-3 3Z"/>',
 };
 
 /* Sticker-badge glider logo (static, trusted markup). */
@@ -203,6 +210,39 @@ const EMPTY_ILLUSTRATION = `
 
 const HERO_TRACK = `<path d="M14 196 C 140 24, 342 214, 590 26" fill="none" stroke="#171717" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="1 14"/><path d="M552 52 592 22 578 68Z" fill="#171717"/>`;
 
+/* Precision-instrument empty-state illustration for the calm themes (styled by theme-v2.css). */
+const ORBIT_ILLUSTRATION = `
+  <g class="illo-orbit illo-orbit-a">
+    <ellipse cx="380" cy="132" rx="322" ry="92" transform="rotate(-10 380 132)"/>
+    <circle class="illo-node" cx="78" cy="78" r="5"/>
+    <circle class="illo-node illo-node-b" cx="684" cy="176" r="4"/>
+  </g>
+  <g class="illo-orbit illo-orbit-b">
+    <ellipse cx="380" cy="132" rx="236" ry="66" transform="rotate(9 380 132)"/>
+    <circle class="illo-node illo-node-c" cx="596" cy="98" r="4"/>
+  </g>
+  <g class="illo-phone" transform="translate(380 132) rotate(-7)">
+    <rect class="illo-phone-body" x="-58" y="-106" width="116" height="212" rx="25"/>
+    <rect class="illo-phone-screen" x="-47" y="-94" width="94" height="188" rx="15"/>
+    <rect class="illo-phone-notch" x="-15" y="-90" width="30" height="5" rx="2.5"/>
+    <rect class="illo-ui-block illo-ui-a" x="-34" y="-68" width="36" height="36" rx="9"/>
+    <rect class="illo-ui-block illo-ui-b" x="8" y="-68" width="26" height="36" rx="9"/>
+    <rect class="illo-ui-block illo-ui-c" x="-34" y="-24" width="68" height="10" rx="5"/>
+    <rect class="illo-ui-block illo-ui-d" x="-34" y="-6" width="46" height="10" rx="5"/>
+    <rect class="illo-ui-block illo-ui-e" x="-34" y="22" width="68" height="38" rx="10"/>
+    <rect class="illo-home-bar" x="-17" y="80" width="34" height="4" rx="2"/>
+    <path class="illo-scan" d="M-47 54 H47"/>
+  </g>
+  <g class="illo-glider" transform="translate(600 52) rotate(8)">
+    <path d="M0 18 54 0 36 42 21 27Z"/>
+    <path class="illo-glider-line" d="M21 27 54 0"/>
+  </g>
+  <g class="illo-spark">
+    <path d="M128 184c1.4 8.8 5.7 13.1 14.5 14.5-8.8 1.4-13.1 5.7-14.5 14.5-1.4-8.8-5.7-13.1-14.5-14.5 8.8-1.4 13.1-5.7 14.5-14.5Z"/>
+    <path class="illo-spark-b" d="M642 214c1 6.3 4.1 9.4 10.4 10.4-6.3 1-9.4 4.1-10.4 10.4-1-6.3-4.1-9.4-10.4-10.4 6.3-1 9.4-4.1 10.4-10.4Z"/>
+  </g>
+`;
+
 /* ------------------------------------------------------------------ */
 /* App state                                                           */
 /* ------------------------------------------------------------------ */
@@ -218,9 +258,11 @@ const state = {
   panelTimers: [],
   polling: false,
   daemonError: '',
-  modalCleanup: null,
+  modalStack: [],
   lastFocus: null,
   resetScroll: false,
+  stateSeq: 0,
+  entering: true,
 };
 
 const pending = {
@@ -230,6 +272,64 @@ const pending = {
   connect: false,
   refresh: false,
 };
+
+/* Device screenshot preview is intentionally lightweight; schematics remain the fallback. */
+const deviceShotCache = new Map();
+
+function applyDeviceShot(id, url) {
+  if (!id || !url) return;
+  for (const obj of document.querySelectorAll('.device-object[data-device-id]')) {
+    if (obj.dataset.deviceId !== id) continue;
+    const screen = obj.querySelector('.device-screen');
+    const img = obj.querySelector('.device-screen-shot');
+    if (!img) continue;
+    if (img.getAttribute('src') !== url) img.src = url;
+    img.hidden = false;
+    if (screen) screen.classList.add('has-shot');
+  }
+}
+
+async function fetchDeviceShot(dev) {
+  const id = dev && dev.id;
+  if (!id) return;
+  const entry = deviceShotCache.get(id) || { url: '', ts: 0, pending: false };
+  if (entry.pending) return;
+  entry.pending = true;
+  deviceShotCache.set(id, entry);
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(id)}/screenshot`, {
+      headers: state.token ? { 'X-PhoneGlide-Token': state.token } : {},
+      cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    if (!blob || !blob.size) return;
+    if (entry.url) { try { URL.revokeObjectURL(entry.url); } catch (_) { /* ignore */ } }
+    entry.url = URL.createObjectURL(blob);
+    entry.ts = Date.now();
+    applyDeviceShot(id, entry.url);
+    if (deviceShotCache.size > 6) {
+      const oldestKey = deviceShotCache.keys().next().value;
+      const oldest = deviceShotCache.get(oldestKey);
+      if (oldest && oldest.url) { try { URL.revokeObjectURL(oldest.url); } catch (_) { /* ignore */ } }
+      deviceShotCache.delete(oldestKey);
+    }
+  } catch (_) {
+    /* keep the calm schematic fallback */
+  } finally {
+    entry.pending = false;
+  }
+}
+
+function hydrateDevicePreview(dev) {
+  if (!dev || dev.state !== 'online' || document.hidden) return;
+  const caps = (dev.capabilities && typeof dev.capabilities === 'object') ? dev.capabilities : {};
+  if (caps.screenshot === false) return;
+  const entry = deviceShotCache.get(dev.id);
+  const fresh = entry && entry.url && (Date.now() - entry.ts < 20000);
+  if (fresh) { applyDeviceShot(dev.id, entry.url); return; }
+  if (!entry || (!entry.pending && (Date.now() - entry.ts > 20000))) fetchDeviceShot(dev);
+}
 
 /* ------------------------------------------------------------------ */
 /* Small utilities                                                     */
@@ -249,11 +349,15 @@ const THEMES = [
   { id: 'auto', label: 'Auto', icon: 'auto', title: 'Auto — follow the system appearance' },
   { id: 'apple', label: 'Light', icon: 'sun', title: 'Light — calm, native-feeling appearance' },
   { id: 'midnight', label: 'Dark', icon: 'moon', title: 'Dark — native-feeling dark appearance' },
+  { id: 'aurora', label: 'Aurora', icon: 'aurora', title: 'Aurora — prismatic ribbons, glass, and cinematic motion' },
+  { id: 'ember', label: 'Ember', icon: 'flame', title: 'Ember — warm forge glow, drifting embers, and bold motion' },
   { id: 'playful', label: 'Sticker', icon: 'sparkle', title: 'Sticker Book — colorful poster theme' },
 ];
-const THEME_IDS = ['auto', 'apple', 'midnight', 'playful'];
-const RESOLVED_THEMES = ['apple', 'midnight', 'playful'];
-const THEME_META_COLORS = { apple: '#f5f5f7', midnight: '#000000', playful: '#ffd23f' };
+const THEME_IDS = ['auto', 'apple', 'midnight', 'aurora', 'ember', 'playful'];
+const RESOLVED_THEMES = ['apple', 'midnight', 'aurora', 'ember', 'playful'];
+const THEME_META_COLORS = { apple: '#f5f5f2', midnight: '#08090b', aurora: '#060814', ember: '#100807', playful: '#ffd23f' };
+const IS_MAC = (() => { try { return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || ''); } catch (_) { return false; } })();
+const SHORTCUT_HINT = IS_MAC ? '⌘K' : 'Ctrl K';
 
 function themePreference() {
   const stored = localGet('pg_theme');
@@ -276,35 +380,81 @@ function isCalmTheme() {
   return currentTheme() !== 'playful';
 }
 
+function themeFamily() {
+  return currentTheme() === 'playful' ? 'playful' : 'calm';
+}
+
+function prefersReducedMotion() {
+  try { return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { return false; }
+}
+
 /* Theme-aware copy: literal, calm wording in Light/Dark; playful wording in Sticker Book. */
 function copy(calmText, playfulText) {
   return isCalmTheme() ? calmText : playfulText;
+}
+
+let activeThemeTransition = null;
+
+function syncThemeSwitcherUi(pref) {
+  const root = document.getElementById('app');
+  if (!root) return;
+  for (const btn of root.querySelectorAll('[data-theme-choice]')) {
+    const on = btn.dataset.themeChoice === pref;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
 }
 
 function applyTheme(pref, rerender) {
   const nextPref = THEME_IDS.includes(pref) ? pref : 'apple';
   const resolved = resolveTheme(nextPref);
   const root = document.getElementById('app');
-  const main = root ? root.querySelector('.main') : null;
-  const scrollTop = main ? main.scrollTop : 0;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.themePref = nextPref;
-  localSet('pg_theme', nextPref);
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_META_COLORS[resolved] || '#f5f5f7');
-  if (rerender === false) return;
-  /* Re-render in place (no boot screen, no refetch); keep scroll and focus on the switcher. */
-  if (state.data && !state.panel) {
-    renderMain();
-    const newMain = root ? root.querySelector('.main') : null;
-    if (newMain) newMain.scrollTop = scrollTop;
-    const activeBtn = root ? root.querySelector(`[data-theme-choice="${nextPref}"]`) : null;
-    if (activeBtn) { try { activeBtn.focus(); } catch (_) { /* ignore */ } }
-  } else if (state.token) {
-    startView();
-  } else {
-    renderAuth('');
-  }
+  const previousTheme = currentTheme();
+  const previousFamily = previousTheme === 'playful' ? 'playful' : 'calm';
+  const nextFamily = resolved === 'playful' ? 'playful' : 'calm';
+  let ran = false;
+  const commit = () => {
+    if (ran) return;
+    ran = true;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themePref = nextPref;
+    localSet('pg_theme', nextPref);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', THEME_META_COLORS[resolved] || '#f5f5f2');
+    /* CSS variables cascade instantly: calm <-> calm is a pure CSS swap. */
+    if (previousFamily === nextFamily) {
+      syncThemeSwitcherUi(nextPref);
+      return;
+    }
+    if (rerender === false) return;
+    const scrollTop = root && root.querySelector('.main') ? root.querySelector('.main').scrollTop : 0;
+    const focusInfo = root ? captureFocus(root) : null;
+    if (state.data && !state.panel) {
+      if (root) root.dataset.themeFamily = nextFamily;
+      renderMain();
+      const newMain = root ? root.querySelector('.main') : null;
+      if (newMain) newMain.scrollTop = scrollTop;
+      if (root && focusInfo) restoreFocus(root, focusInfo);
+    } else if (state.token && !state.panel) {
+      startView();
+    } else if (!state.token) {
+      renderAuth('');
+    }
+  };
+  try {
+    const reduce = prefersReducedMotion();
+    if (rerender !== false
+      && typeof document.startViewTransition === 'function'
+      && !reduce
+      && document.visibilityState === 'visible') {
+      if (activeThemeTransition) { try { activeThemeTransition.skipTransition(); } catch (_) { /* ignore */ } }
+      activeThemeTransition = document.startViewTransition(commit);
+      const done = () => { activeThemeTransition = null; };
+      try { activeThemeTransition.finished.finally(done); } catch (_) { done(); }
+      return;
+    }
+  } catch (_) { /* fall through to an instant theme switch */ }
+  commit();
 }
 
 function buildThemeSwitcher() {
@@ -317,7 +467,13 @@ function buildThemeSwitcher() {
       'aria-pressed': active === t.id ? 'true' : 'false',
       'data-theme-choice': t.id,
       title: t.title,
-      onclick: () => { if (themePreference() !== t.id) applyTheme(t.id, true); },
+      onclick: (event) => {
+        if (themePreference() === t.id) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        document.documentElement.style.setProperty('--vt-x', `${Math.round(rect.left + rect.width / 2)}px`);
+        document.documentElement.style.setProperty('--vt-y', `${Math.round(rect.top + rect.height / 2)}px`);
+        applyTheme(t.id, true);
+      },
     }, icon(t.icon), h('span', null, t.label))))
   );
 }
@@ -437,11 +593,23 @@ function deviceName(dev) {
 }
 
 function humanizePackage(pkg) {
-  const segments = String(pkg || '').split('.').filter(Boolean);
-  const generic = new Set(['com', 'org', 'net', 'io', 'app', 'apps', 'application', 'android', 'mobile', 'client', 'gms', 'hrx', 'flutter', 'standby', 'ios', 'www', 'co', 'in', 'me', 'dev', 'tv', 'pro', 'plus', 'free', 'lite', 'ai', 'br', 'uk', 'de', 'fr', 'jp', 'cn', 'ru', 'us', 'au', 'ca', 'sg', 'id', 'pk', 'ch']);
+  const raw = String(pkg || '').trim();
+  const aliases = {
+    gm: 'Gmail', maps: 'Maps', youtube: 'YouTube', photos: 'Photos', chrome: 'Chrome',
+    firefox: 'Firefox', whatsapp: 'WhatsApp', instagram: 'Instagram', telegram: 'Telegram',
+    discord: 'Discord', spotify: 'Spotify', gmail: 'Gmail', messages: 'Messages',
+  };
+  const segments = raw.split('.').filter(Boolean);
+  const generic = new Set(['com', 'org', 'net', 'io', 'app', 'apps', 'application', 'applications', 'android', 'mobile', 'client', 'gms', 'hrx', 'flutter', 'standby', 'ios', 'www', 'co', 'in', 'me', 'dev', 'tv', 'pro', 'plus', 'free', 'lite', 'ai', 'br', 'uk', 'de', 'fr', 'jp', 'cn', 'ru', 'us', 'au', 'ca', 'sg', 'id', 'pk', 'ch']);
+  const wrappers = new Set(['android', 'mobile', 'app', 'apps', 'client', 'music', 'lite', 'free', 'plus']);
   const meaningful = segments.filter(seg => !generic.has(seg.toLowerCase()));
-  const raw = meaningful[0] || segments[segments.length - 1] || String(pkg || 'App');
-  const words = raw.replace(/[_\-.]+/g, ' ').trim();
+  let candidate = meaningful[meaningful.length - 1] || segments[segments.length - 1] || raw || 'App';
+  if (wrappers.has(candidate.toLowerCase()) && meaningful.length > 1) {
+    candidate = meaningful.find(seg => !wrappers.has(seg.toLowerCase())) || meaningful[0];
+  }
+  const alias = aliases[candidate.toLowerCase()];
+  if (alias) return alias;
+  const words = candidate.replace(/[_\-.]+/g, ' ').trim();
   return words.replace(/\b[a-z]/g, c => c.toUpperCase()) || 'App';
 }
 
@@ -479,6 +647,12 @@ function buildMarquee(slim) {
 }
 
 function heroIllustration() {
+  if (isCalmTheme()) {
+    return staticSvg('orbit-illo', '0 0 760 264', ORBIT_ILLUSTRATION, {
+      role: 'img',
+      'aria-label': 'A phone in orbit with a paper glider',
+    });
+  }
   const svg = staticSvg('empty-illo', '0 0 760 270', EMPTY_ILLUSTRATION, {
     role: 'img',
     'aria-label': 'A yellow paper glider soaring past a phone and a desktop window',
@@ -487,15 +661,49 @@ function heroIllustration() {
   return svg;
 }
 
+/* Signature hero object: a calm, live schematic of the selected phone. */
+function deviceObject(dev, online, batteryKnown, battery) {
+  const isIOS = dev.driver === 'ios';
+  const level = batteryKnown ? Math.max(0, Math.min(100, Number(battery))) : 0;
+  return h('div', {
+    class: `device-object object-${isIOS ? 'ios' : 'android'}${online ? '' : ' is-offline'}`,
+    'aria-hidden': 'true',
+    'data-device-id': dev.id,
+  },
+    h('span', { class: 'device-object-ring' }),
+    h('div', { class: 'device-frame' },
+      h('div', { class: 'device-screen' },
+        h('span', { class: 'device-screen-notch' }),
+        h('span', { class: 'device-screen-grid' }),
+        h('span', { class: 'device-screen-orb' }),
+        h('img', { class: 'device-screen-shot', alt: '', decoding: 'async', hidden: true }),
+        h('span', { class: 'device-screen-scan' }),
+        h('span', { class: 'device-screen-bar' })
+      ),
+      h('span', { class: 'device-object-status' }, h('span', { class: 'dot' }), online ? 'LIVE' : 'OFFLINE')
+    )
+  );
+}
+
+function updateBatteryGauge(gauge, level) {
+  if (!gauge) return;
+  const value = Math.max(0, Math.min(100, Number(level) || 0));
+  gauge.classList.toggle('low', value <= 20);
+  gauge.title = `Battery ${level}%`;
+  const fill = gauge.querySelector('.battery-fill');
+  if (fill) fill.style.transform = `scaleX(${(value / 100).toFixed(3)})`;
+  const label = gauge.querySelector('.battery-label');
+  if (label) label.textContent = `${level}%`;
+}
+
 function batteryGauge(level) {
-  const pct = Math.max(0, Math.min(100, Number(level)));
+  const pct = Math.max(0, Math.min(100, Number(level) || 0));
   const gauge = h('div', { class: `battery-gauge${pct <= 20 ? ' low' : ''}`, title: `Battery ${level}%` },
     h('span', { class: 'battery-shell' }, h('span', { class: 'battery-fill' })),
     h('span', { class: 'battery-tip', 'aria-hidden': 'true' }),
     h('span', { class: 'battery-label' }, `${level}%`)
   );
-  const fill = gauge.querySelector('.battery-fill');
-  if (fill) fill.style.width = pct + '%';
+  updateBatteryGauge(gauge, level);
   return gauge;
 }
 
@@ -503,19 +711,48 @@ function toast(message, type) {
   const host = document.getElementById('toasts');
   if (!host) return;
   const kind = type === 'success' || type === 'error' ? type : 'info';
+  const text = String(message === undefined || message === null ? '' : message);
+  const prev = host.lastElementChild;
+  if (prev && !prev.classList.contains('toast-out') && prev.dataset.kind === kind && prev.dataset.text === text && prev.isConnected) {
+    prev.classList.remove('toast-nudge');
+    try {
+      prev.animate([
+        { transform: 'translate3d(0, 0, 0)' },
+        { transform: 'translate3d(-3px, 0, 0)' },
+        { transform: 'translate3d(2px, 0, 0)' },
+        { transform: 'translate3d(0, 0, 0)' },
+      ], { duration: 220, easing: 'ease' });
+    } catch (_) { /* ignore */ }
+    return;
+  }
   const iconName = kind === 'success' ? 'check' : kind === 'error' ? 'alert' : 'info';
-  const el = h('div', { class: `toast toast-${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+  const el = h('div', { class: `toast toast-${kind}`, role: kind === 'error' ? 'alert' : 'status', dataset: { kind, text } },
     h('span', { class: 'toast-icon' }, icon(iconName)),
-    h('div', { class: 'toast-msg' }, String(message === undefined || message === null ? '' : message)),
+    h('div', { class: 'toast-msg' }, text),
     h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss notification', onclick: () => removeToast(el) }, icon('x'))
   );
   host.appendChild(el);
-  while (host.children.length > 4) host.removeChild(host.firstElementChild);
-  setTimeout(() => removeToast(el), kind === 'error' ? 6500 : 4200);
+  while (host.children.length > 4) {
+    const old = host.firstElementChild;
+    if (old._pgTimer) { clearTimeout(old._pgTimer); old._pgTimer = null; }
+    old.remove();
+  }
+  const armTimer = (ms) => {
+    if (el._pgTimer) clearTimeout(el._pgTimer);
+    el._pgTimer = setTimeout(() => removeToast(el), ms);
+  };
+  el._pgArmTimer = armTimer;
+  armTimer(kind === 'error' ? 6500 : 4200);
+  el.addEventListener('mouseenter', () => { if (el._pgTimer) { clearTimeout(el._pgTimer); el._pgTimer = null; } }, { passive: true });
+  el.addEventListener('mouseleave', () => { armTimer(2400); }, { passive: true });
+  el.addEventListener('focusin', () => { if (el._pgTimer) { clearTimeout(el._pgTimer); el._pgTimer = null; } });
+  el.addEventListener('focusout', () => { armTimer(2400); });
 }
 
 function removeToast(el) {
-  if (!el || !el.parentNode) return;
+  if (!el || !el.parentNode || el.classList.contains('toast-out')) return;
+  if (el._pgTimer) { clearTimeout(el._pgTimer); el._pgTimer = null; }
+  if (prefersReducedMotion()) { el.remove(); return; }
   el.classList.add('toast-out');
   setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 190);
 }
@@ -542,11 +779,17 @@ async function api(path, opts) {
     body = JSON.stringify(body);
     headers.set('Content-Type', 'application/json');
   }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutMs = Number(opts.timeout) > 0 ? Number(opts.timeout) : 20000;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (_) { /* ignore */ } }, timeoutMs) : null;
   let res;
   try {
-    res = await fetch(path, { method, headers, body, cache: 'no-store' });
-  } catch (_) {
+    res = await fetch(path, { method, headers, body, cache: 'no-store', signal: controller ? controller.signal : undefined });
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new ApiError('The request timed out. The daemon may be busy.', 0);
     throw new ApiError('Cannot reach the PhoneGlide daemon. Is it still running?', 0);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (res.status === 401) {
     handleUnauthorized();
@@ -554,17 +797,21 @@ async function api(path, opts) {
   }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
+    let payload = null;
     try {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.indexOf('json') !== -1) {
         const j = await res.json();
+        payload = j;
         if (j && typeof j.error === 'string' && j.error.trim()) message = j.error;
       } else {
         const t = await res.text();
         if (t && t.trim()) message = t.trim().slice(0, 300);
       }
     } catch (_) { /* keep default */ }
-    throw new ApiError(message, res.status);
+    const err = new ApiError(message, res.status);
+    err.data = payload;
+    throw err;
   }
   if (opts.raw) return res;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -582,6 +829,7 @@ async function api(path, opts) {
 
 function stopTimers() {
   if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  if (state.enterTimer) { clearTimeout(state.enterTimer); state.enterTimer = null; }
   for (const t of state.panelTimers) clearInterval(t);
   state.panelTimers = [];
 }
@@ -593,9 +841,21 @@ function handleUnauthorized() {
   showAuth('Your access token was rejected. Enter the current token to continue.');
 }
 
+function resetSurface() {
+  try { if (inAppOverlayCleanup) inAppOverlayCleanup(); } catch (_) { /* ignore */ }
+  try { if (cmdkCleanup) cmdkCleanup(true); } catch (_) { /* ignore */ }
+  try { closeModal(true, true); } catch (_) { /* ignore */ }
+  const appRoot = document.getElementById('app');
+  if (appRoot && 'inert' in appRoot) appRoot.inert = false;
+  document.body.classList.remove('modal-open', 'overlay-open');
+  for (const el of document.querySelectorAll('.inapp-overlay, .cmdk-overlay, .modal-overlay')) {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  }
+}
+
 function showAuth(message) {
   stopTimers();
-  closeModal(true);
+  resetSurface();
   state.data = null;
   renderAuth(message || '');
 }
@@ -650,7 +910,7 @@ function renderAuth(message) {
         form,
         h('div', { class: 'auth-hint' },
           icon('info'),
-          h('span', null, 'Find the token in ', h('code', null, '<config>/phoneglide/token'), ' or open the tokenized URL printed by ', h('code', null, 'phoneglide serve --open'), '.')
+          h('span', null, 'Find the token in ', h('code', null, '~/.config/phoneglide/token'), ' (Linux), ', h('code', null, '%APPDATA%\\phoneglide\\token'), ' (Windows), or ', h('code', null, '~/Library/Application Support/phoneglide/token'), ' (macOS), or run ', h('code', null, 'phoneglide serve --open'), ' to open the UI automatically.')
         )
       )
     )
@@ -658,9 +918,24 @@ function renderAuth(message) {
   setTimeout(() => { try { input.focus(); } catch (_) { /* ignore */ } }, 0);
 }
 
-function init() {
+async function init() {
   const params = new URLSearchParams(location.search);
-  const urlToken = params.get('token');
+  const hashParams = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
+  let urlToken = params.get('token') || hashParams.get('token') || '';
+  const bootstrap = hashParams.get('bootstrap') || '';
+  if (!urlToken && bootstrap) {
+    try {
+      const res = await fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: bootstrap }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.token === 'string') urlToken = data.token;
+      }
+    } catch (_) { /* bootstrap expires or daemon unavailable; fall back to auth */ }
+  }
   if (urlToken) {
     state.token = urlToken;
     storageSet('pg_token', urlToken);
@@ -670,14 +945,19 @@ function init() {
   state.panel = params.get('panel') || '';
   state.panelDeviceId = params.get('device') || '';
   if (params.get('embed') === '1') document.documentElement.classList.add('embedded');
-  if (urlToken !== null) {
+  if (urlToken !== null || params.has('token') || hashParams.has('token') || hashParams.has('bootstrap')) {
     params.delete('token');
     const qs = params.toString();
-    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : ''));
   }
   state.selectedId = localGet('pg_selected_device') || null;
 
   document.addEventListener('keydown', (e) => {
+    if (state.panel && e.key === 'Escape' && !document.querySelector('.modal-overlay') && !document.querySelector('.cmdk-overlay:not(.closing)')) {
+      e.preventDefault();
+      try { window.parent.postMessage({ type: 'pg-close-overlay' }, location.origin); } catch (_) { /* ignore */ }
+      return;
+    }
     if (e.key === 'Escape' && document.querySelector('.modal-overlay')) { closeModal(); return; }
     const target = e.target;
     const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
@@ -688,13 +968,85 @@ function init() {
       target.value = '';
       target.dispatchEvent(new Event('input', { bubbles: true }));
       target.blur();
+    } else if ((e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey) && !document.querySelector('.modal-overlay') && !document.querySelector('.cmdk-overlay:not(.closing)') && !inAppOverlayCleanup && state.token && !state.panel) {
+      e.preventDefault();
+      openCommandPalette();
     }
   });
   try {
     const scheme = window.matchMedia('(prefers-color-scheme: dark)');
     const onSchemeChange = () => { if (themePreference() === 'auto') applyTheme('auto', true); };
     if (scheme.addEventListener) scheme.addEventListener('change', onSchemeChange);
+    else if (scheme.addListener) scheme.addListener(onSchemeChange);
   } catch (_) { /* matchMedia unavailable */ }
+  document.addEventListener('visibilitychange', () => {
+    document.documentElement.classList.toggle('is-idle', document.hidden);
+    if (!document.hidden && state.token && state.data && !state.panel) pollState();
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key !== 'pg_theme' || !event.newValue) return;
+    const pref = THEME_IDS.includes(event.newValue) ? event.newValue : 'apple';
+    if (state.panel) {
+      const resolved = resolveTheme(pref);
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themePref = pref;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', THEME_META_COLORS[resolved] || '#f5f5f2');
+    } else {
+      applyTheme(pref, true);
+    }
+  });
+  /* Pointer-following ambient spotlight on the device stage (coalesced to one rAF). */
+  let spotRaf = 0;
+  let spotEvent = null;
+  let lastSpotHero = null;
+  document.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'touch') return;
+    if (prefersReducedMotion()) {
+      if (lastSpotHero) {
+        lastSpotHero.style.removeProperty('--hero-mx');
+        lastSpotHero.style.removeProperty('--hero-my');
+        lastSpotHero.style.removeProperty('--tilt-x');
+        lastSpotHero.style.removeProperty('--tilt-y');
+        lastSpotHero = null;
+      }
+      return;
+    }
+    spotEvent = event;
+    if (spotRaf) return;
+    spotRaf = requestAnimationFrame(() => {
+      spotRaf = 0;
+      const ev = spotEvent;
+      spotEvent = null;
+      if (!ev) return;
+      const targetEl = ev.target && ev.target.closest ? ev.target : document.elementFromPoint(ev.clientX, ev.clientY);
+      const hero = targetEl && targetEl.closest ? targetEl.closest('.device-header.hero') : null;
+      if (!hero) {
+        if (lastSpotHero) {
+          lastSpotHero.style.removeProperty('--hero-mx');
+          lastSpotHero.style.removeProperty('--hero-my');
+          lastSpotHero.style.removeProperty('--tilt-x');
+          lastSpotHero.style.removeProperty('--tilt-y');
+          lastSpotHero = null;
+        }
+        return;
+      }
+      lastSpotHero = hero;
+      const rect = hero.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = (ev.clientX - rect.left) / rect.width;
+      const ny = (ev.clientY - rect.top) / rect.height;
+      const mx = Math.max(0, Math.min(100, nx * 100));
+      const my = Math.max(0, Math.min(100, ny * 100));
+      hero.style.setProperty('--hero-mx', `${mx.toFixed(1)}%`);
+      hero.style.setProperty('--hero-my', `${my.toFixed(1)}%`);
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduce) {
+        hero.style.setProperty('--tilt-x', `${(-(ny - 0.5) * 6).toFixed(2)}deg`);
+        hero.style.setProperty('--tilt-y', `${((nx - 0.5) * 8).toFixed(2)}deg`);
+      }
+    });
+  }, { passive: true });
   window.addEventListener('beforeunload', stopTimers);
 
   if (!state.token) { renderAuth(''); return; }
@@ -736,25 +1088,33 @@ async function startMain() {
 }
 
 async function refreshState() {
-  const data = await api('/api/state');
-  state.data = normalizeState(data);
+  const seq = ++state.stateSeq;
+  const data = normalizeState(await api('/api/state'));
+  if (seq !== state.stateSeq) return state.data || data;
+  state.data = data;
   state.daemonError = '';
   renderMain();
-  return state.data;
+  return data;
 }
 
 async function pollState() {
-  if (state.polling || !state.token) return;
+  if (state.polling || pending.refresh || !state.token || document.hidden) return;
+  if (state.modalStack.length || cmdkCleanup || document.querySelector('.cmdk-overlay:not(.closing)') || inAppOverlayCleanup) return;
   state.polling = true;
+  const seq = ++state.stateSeq;
   try {
     const data = normalizeState(await api('/api/state'));
+    if (seq !== state.stateSeq) return;
     const changed = JSON.stringify(data) !== JSON.stringify(state.data);
     const hadError = Boolean(state.daemonError);
     state.data = data;
     state.daemonError = '';
     if (changed || hadError) renderMain();
+    // Refresh the device preview on every poll even when metadata is stable.
+    const previewDev = (data.devices || []).find(d => d.id === state.selectedId) || (data.devices || [])[0];
+    if (previewDev) hydrateDevicePreview(previewDev);
   } catch (e) {
-    if (!e || e.status === 401) return;
+    if (!e || e.status === 401 || seq !== state.stateSeq) return;
     const message = e.message || 'Cannot reach the PhoneGlide daemon.';
     if (state.daemonError !== message) {
       state.daemonError = message;
@@ -774,6 +1134,7 @@ function normalizeState(data) {
     platform: typeof d.platform === 'string' ? d.platform : '',
     version: typeof d.version === 'string' ? d.version : '',
     tools: (d.tools && typeof d.tools === 'object' && !Array.isArray(d.tools)) ? d.tools : {},
+    savedEndpoints: Array.isArray(d.saved_endpoints) ? d.saved_endpoints.filter(x => typeof x === 'string' && x.trim()) : [],
     discovery: {
       mdns: (d.discovery && Array.isArray(d.discovery.mdns)) ? d.discovery.mdns.filter(x => x && typeof x === 'object') : [],
       mdns_error: (d.discovery && typeof d.discovery.mdns_error === 'string') ? d.discovery.mdns_error : '',
@@ -797,12 +1158,17 @@ async function forceRefresh(showToast) {
   pending.refresh = true;
   if (showToast) renderMain();
   let result = null;
+  const seq = ++state.stateSeq;
+  let applied = false;
   try {
     const data = normalizeState(await api('/api/refresh', { method: 'POST' }));
-    state.data = data;
-    state.daemonError = '';
-    result = data;
-    if (showToast) toast('Devices refreshed', 'success');
+    if (seq === state.stateSeq) {
+      state.data = data;
+      state.daemonError = '';
+      result = data;
+      applied = true;
+    }
+    if (showToast && applied) toast('Devices refreshed', 'success');
   } catch (e) {
     if (e && e.status !== 401) {
       if (showToast) toast(`Refresh failed: ${e.message}`, 'error');
@@ -816,25 +1182,31 @@ async function forceRefresh(showToast) {
 }
 
 async function loadMirrorQuality() {
+  const seq = ++mirrorQualitySeq;
   try {
     const res = await api('/api/settings');
     const value = res && res.mirror_quality;
-    if (value && MIRROR_QUALITY_LABELS[value] && value !== state.mirrorQuality) {
+    if (seq === mirrorQualitySeq && value && MIRROR_QUALITY_LABELS[value] && value !== state.mirrorQuality) {
       state.mirrorQuality = value;
       if (state.data) renderMain();
     }
   } catch (_) { /* keep default */ }
 }
 
+let mirrorQualitySeq = 0;
 async function setMirrorQuality(value) {
   if (!MIRROR_QUALITY_LABELS[value] || value === state.mirrorQuality) return;
   const prev = state.mirrorQuality;
+  const seq = ++mirrorQualitySeq;
   state.mirrorQuality = value;
   renderMain();
   try {
     await api('/api/settings', { method: 'PATCH', body: { mirror_quality: value } });
-    toast(`Mirror quality: ${MIRROR_QUALITY_LABELS[value]} (applies to new mirror windows)`, 'success');
+    if (seq !== mirrorQualitySeq) return;
+    toast(`Mirror quality: ${MIRROR_QUALITY_LABELS[value]} — applied to active and new mirror windows`, 'success');
+    await refreshState();
   } catch (e) {
+    if (seq !== mirrorQualitySeq) return;
     state.mirrorQuality = prev;
     renderMain();
     if (e && e.status !== 401) toast(`Could not change mirror quality: ${(e && e.message) || 'unknown error'}`, 'error');
@@ -854,10 +1226,177 @@ function pickDefaultDevice(devices) {
 }
 
 function selectDevice(id) {
+  if (!id || state.selectedId === id) return;
   state.selectedId = id;
   localSet('pg_selected_device', id);
   state.resetScroll = true;
+  state.entering = true;
   renderMain();
+}
+
+/* Battery/telemetry ticks should never rebuild whole regions: strip the
+   volatile battery value from identity signatures and patch it in place. */
+function deviceWithoutBattery(dev) {
+  if (!dev || typeof dev !== 'object') return dev;
+  const copy = Object.assign({}, dev);
+  const known = typeof copy.battery === 'number' && copy.battery >= 0;
+  delete copy.battery;
+  copy._batteryKnown = known;
+  return copy;
+}
+
+function syncBatteryUi(devices, selected) {
+  const byId = new Map((devices || []).map(d => [d.id, d]));
+  for (const row of document.querySelectorAll('.sidebar .device-item[data-device-id]')) {
+    const dev = byId.get(row.dataset.deviceId);
+    if (!dev || typeof dev.battery !== 'number' || dev.battery < 0) continue;
+    const pill = row.querySelector('.battery-pill');
+    if (!pill) continue;
+    const label = pill.querySelector('span:last-child');
+    if (label) label.textContent = `${dev.battery}%`;
+    pill.classList.toggle('low', dev.battery <= 20);
+    pill.title = `Battery ${dev.battery}%`;
+  }
+  if (!selected) return;
+  const hero = document.querySelector('[data-slot="hero"]');
+  if (!hero) return;
+  const gauge = hero.querySelector('.battery-gauge');
+  if (gauge && typeof selected.battery === 'number' && selected.battery >= 0) updateBatteryGauge(gauge, selected.battery);
+}
+
+function sortedSet(values) {
+  return Array.from(values || []).sort();
+}
+
+/* Replace a region while keeping keyboard focus on the equivalent control. */
+function replaceNodePreservingFocus(oldNode, newNode) {
+  const active = document.activeElement;
+  const hadFocus = Boolean(oldNode && active && oldNode !== active && oldNode.contains(active));
+  const info = hadFocus ? captureFocus(oldNode) : null;
+  if (oldNode && oldNode.parentNode) oldNode.replaceWith(newNode);
+  if (hadFocus && info) restoreFocus(newNode, info);
+}
+
+function sidebarSignature(devices, selected) {
+  const data = state.data || {};
+  return JSON.stringify({
+    devices: devices.map(deviceWithoutBattery),
+    selected: selected ? selected.id : null,
+    mdns: data.discovery,
+    tools: data.tools,
+    platform: data.platform,
+    version: data.version,
+    theme: themeFamily(),
+    refresh: pending.refresh,
+    connect: pending.connect,
+  });
+}
+
+function updateSidebar(frame, devices, selected) {
+  const old = frame.querySelector('.sidebar');
+  const sig = sidebarSignature(devices, selected);
+  if (old && old.dataset.sig === sig) return;
+  const next = buildSidebar(devices, selected);
+  next.dataset.sig = sig;
+  if (old) {
+    const scrollTop = old.scrollTop;
+    const openDetails = Array.from(old.querySelectorAll('details')).map(d => d.open);
+    const active = document.activeElement;
+    const hadFocus = Boolean(active && old.contains(active));
+    const info = hadFocus ? captureFocus(old) : null;
+    old.replaceWith(next);
+    next.scrollTop = scrollTop;
+    next.querySelectorAll('details').forEach((d, i) => { if (openDetails[i]) d.open = true; });
+    if (hadFocus && info) restoreFocus(next, info);
+  } else {
+    frame.querySelector('.app-shell').prepend(next);
+  }
+}
+
+/* Keyed top-level slots: a battery change only patches the hero, a session
+   change only patches sessions, unchanged controls keep focus/hover/scroll. */
+function syncMainRegions(main, selected, devices, sessions, data) {
+  const theme = themeFamily();
+  const desired = [];
+  const topSig = JSON.stringify([selected ? selected.id : null, state.daemonError, data.version, data.platform, theme]);
+  desired.push({
+    name: 'top', sig: topSig,
+    build: () => { const n = buildMainTop(selected, data); n.dataset.slot = 'top'; return n; },
+  });
+  if (state.daemonError) {
+    const bannerSig = JSON.stringify([state.daemonError, theme]);
+    desired.push({
+      name: 'banner', sig: bannerSig,
+      build: () => {
+        const n = h('div', { class: 'conn-banner', role: 'alert' },
+          icon('alert'),
+          h('span', { class: 'conn-banner-text' }, `${state.daemonError} Showing the last known state.`),
+          h('button', { type: 'button', class: 'btn btn-paper btn-xs', onclick: () => startMain() }, icon('refresh'), h('span', null, 'Retry'))
+        );
+        n.dataset.slot = 'banner';
+        return n;
+      },
+    });
+  }
+  if (!selected) {
+    const mdns = (data.discovery && data.discovery.mdns) || [];
+    const mdnsError = (data.discovery && data.discovery.mdns_error) || '';
+    const sig = JSON.stringify([devices.length, mdns, mdnsError, theme]);
+    desired.push({
+      name: 'empty', sig,
+      build: () => { const n = buildEmptyState(devices, data); n.dataset.slot = 'empty'; return n; },
+    });
+    if (sessions.length) {
+      const standalone = { id: '', name: 'Device', driver: '' };
+      desired.push({
+        name: 'sessions',
+        sig: JSON.stringify([sessions, '', state.mirrorQuality, sortedSet(pending.stops), theme, devices.map(d => [d.id, deviceName(d), d.transport, d.driver])]),
+        build: () => { const n = buildSessionsSection(standalone, sessions, devices); n.dataset.slot = 'sessions'; return n; },
+      });
+    }
+  } else {
+    const heroSig = JSON.stringify([
+      deviceWithoutBattery(selected), state.mirrorQuality, sortedSet(pending.launches), sortedSet(pending.disconnects), theme,
+    ]);
+    desired.push({
+      name: 'hero', sig: heroSig,
+      build: () => { const n = buildDeviceHeader(selected); n.dataset.slot = 'hero'; return n; },
+    });
+    const sessionsSig = JSON.stringify([
+      sessions, selected.id, state.mirrorQuality, sortedSet(pending.stops), theme,
+      devices.map(d => [d.id, deviceName(d), d.transport, d.driver]),
+    ]);
+    desired.push({
+      name: 'sessions', sig: sessionsSig,
+      build: () => { const n = buildSessionsSection(selected, sessions, devices); n.dataset.slot = 'sessions'; return n; },
+    });
+  }
+
+  const existing = new Map();
+  for (const child of Array.from(main.children)) {
+    const slot = child.dataset && child.dataset.slot;
+    if (slot) existing.set(slot, child);
+    else child.remove();
+  }
+  const wanted = new Set(desired.map(d => d.name));
+  for (const [slot, node] of Array.from(existing.entries())) {
+    if (!wanted.has(slot)) { node.remove(); existing.delete(slot); }
+  }
+  const desiredNodes = [];
+  for (const d of desired) {
+    const cur = existing.get(d.name);
+    if (cur && cur.dataset.sig === d.sig) { desiredNodes.push(cur); continue; }
+    const fresh = d.build();
+    fresh.dataset.sig = d.sig;
+    if (cur) replaceNodePreservingFocus(cur, fresh);
+    existing.set(d.name, fresh);
+    desiredNodes.push(fresh);
+  }
+  const currentChildren = Array.from(main.children);
+  const needsOrder = currentChildren.length !== desiredNodes.length || desiredNodes.some((n, i) => currentChildren[i] !== n);
+  if (needsOrder) {
+    for (const node of desiredNodes) main.appendChild(node);
+  }
 }
 
 function renderMain() {
@@ -889,9 +1428,8 @@ function renderMain() {
     return;
   }
 
-  const previousMain = root.querySelector('.main');
-  const scrollTop = previousMain ? previousMain.scrollTop : 0;
-  const focusInfo = captureFocus(root);
+  const entering = state.entering !== false;
+  state.entering = false;
   const data = state.data;
   const devices = data.devices;
   const sessions = data.sessions;
@@ -901,18 +1439,34 @@ function renderMain() {
   }
   const selected = devices.find(d => d.id === state.selectedId) || null;
 
-  root.replaceChildren(h('div', { class: 'app-frame' },
-    buildMarquee(false),
-    h('div', { class: 'app-shell' },
-      buildSidebar(devices, selected),
-      buildMain(selected, devices, sessions, data)
-    )
-  ));
-
-  const newMain = root.querySelector('.main');
-  if (newMain) newMain.scrollTop = state.resetScroll ? 0 : scrollTop;
+  let frame = root.querySelector('.app-frame');
+  const created = !frame;
+  if (!frame || !frame.querySelector('.app-shell')) {
+    frame = h('div', { class: 'app-frame' },
+      buildMarquee(false),
+      h('div', { class: 'app-shell' },
+        h('aside', { class: 'sidebar', 'aria-label': 'Devices and tools' }),
+        h('main', { class: 'main', id: 'main', tabindex: '-1' })
+      )
+    );
+    root.replaceChildren(frame);
+  }
+  if (entering) {
+    frame.classList.add('is-entering');
+    if (state.enterTimer) clearTimeout(state.enterTimer);
+    state.enterTimer = setTimeout(() => {
+      state.enterTimer = null;
+      const current = document.querySelector('.app-frame');
+      if (current) current.classList.remove('is-entering');
+    }, 650);
+  }
+  updateSidebar(frame, devices, selected);
+  const main = frame.querySelector('.main');
+  syncMainRegions(main, selected, devices, sessions, data);
+  syncBatteryUi(devices, selected);
+  hydrateDevicePreview(selected);
+  if (created || state.resetScroll) main.scrollTop = 0;
   state.resetScroll = false;
-  restoreFocus(root, focusInfo);
 }
 
 function captureFocus(root) {
@@ -922,16 +1476,29 @@ function captureFocus(root) {
   const cls = typeof el.className === 'string' ? el.className : '';
   const label = (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90);
   const same = Array.from(root.querySelectorAll(tag)).filter(x => (typeof x.className === 'string' ? x.className : '') === cls);
-  return { tag, cls, id: el.id || '', label, index: Math.max(0, same.indexOf(el)) };
+  const key = el.dataset ? (el.dataset.deviceId || el.dataset.sessionId || el.dataset.themeChoice || '') : '';
+  return { tag, cls, id: el.id || '', label, key, index: Math.max(0, same.indexOf(el)) };
 }
 
 function restoreFocus(root, info) {
   if (!info || !root) return;
   let target = null;
   if (info.id) { try { target = root.querySelector('#' + CSS.escape(info.id)); } catch (_) { target = null; } }
+  if (!target && info.key) {
+    for (const attr of ['data-device-id', 'data-session-id', 'data-theme-choice']) {
+      try {
+        const found = root.querySelector(`[${attr}="${CSS.escape(info.key)}"]`);
+        if (found) { target = found; break; }
+      } catch (_) { /* ignore */ }
+    }
+  }
   const same = Array.from(root.querySelectorAll(info.tag)).filter(x => (typeof x.className === 'string' ? x.className : '') === info.cls);
   if (!target) {
     target = same.find(x => (x.getAttribute('aria-label') || x.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90) === info.label) || same[info.index] || null;
+  }
+  if (!target) {
+    const candidates = Array.from(root.querySelectorAll('button, [href], input, select, textarea, [tabindex]')).filter(el => !el.disabled && el.offsetParent !== null);
+    target = candidates.find(x => (x.getAttribute('aria-label') || x.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90) === info.label) || null;
   }
   if (target && typeof target.focus === 'function' && !target.disabled) {
     try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) { /* ignore */ } }
@@ -1003,6 +1570,37 @@ function buildSidebar(devices, selected) {
     ];
   }
 
+  let remembered = null;
+  const savedEndpoints = Array.isArray(data.savedEndpoints) ? data.savedEndpoints : [];
+  const onlineAddr = new Set();
+  for (const d of devices) {
+    if (d && typeof d.address === 'string' && d.address) onlineAddr.add(d.address);
+    if (d && typeof d.serial === 'string' && d.serial) onlineAddr.add(d.serial);
+  }
+  const savedOffline = savedEndpoints.filter(ep => !onlineAddr.has(ep));
+  if (savedOffline.length) {
+    remembered = [
+      h('div', { class: 'side-section-title' },
+        h('span', null, 'Remembered'),
+        h('span', { class: 'count-sticker' }, `${savedOffline.length} saved`)
+      ),
+      h('div', { class: 'nearby-list remembered-list' }, savedOffline.slice(0, 6).map(ep => {
+        const host = String(ep).split(':')[0] || String(ep);
+        return h('div', { class: 'nearby-item' },
+          h('div', { class: 'nearby-info' },
+            h('div', { class: 'nearby-name', title: String(ep) }, host),
+            h('div', { class: 'nearby-addr' }, String(ep))
+          ),
+          h('button', {
+            type: 'button', class: 'btn btn-paper btn-xs', disabled: pending.connect,
+            title: `Reconnect to ${ep}`,
+            onclick: (e) => connectAddress(String(ep), e.currentTarget),
+          }, icon('refresh'), h('span', null, 'Reconnect'))
+        );
+      }))
+    ];
+  }
+
   const tools = data.tools || {};
   const toolKeys = Object.keys(tools).filter(k => typeof tools[k] === 'boolean');
   const known = Object.keys(TOOL_LABELS);
@@ -1011,14 +1609,14 @@ function buildSidebar(devices, selected) {
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
   });
   const scrcpyVersion = typeof tools.scrcpy_version === 'string' ? tools.scrcpy_version.split(/\s+/).slice(0, 2).join(' ') : '';
-  const metaBits = [data.platform, data.version ? 'v' + data.version : ''].filter(Boolean).join(' · ');
   const missingTools = toolKeys.filter(k => !tools[k]);
+  const metaBits = [data.platform, data.version ? 'v' + data.version : ''].filter(Boolean).join(' · ');
   const toolSummary = h('div', { class: 'tool-summary', title: missingTools.length ? `Missing: ${missingTools.map(k => TOOL_LABELS[k] || k).join(', ')}` : '' },
     missingTools.length ? `${missingTools.length} tool${missingTools.length === 1 ? '' : 's'} missing` : 'All tools ready');
-  const toolsCard = h('section', { class: 'side-card tools-card', 'aria-label': 'Tool status' },
-    h('div', { class: 'side-card-head' },
+  const toolsCard = h('details', { class: 'side-card tools-card' },
+    h('summary', { class: 'side-card-head' },
       h('span', { class: 'side-card-title' }, h('span', { class: 'icon-block yellow' }, icon('tools')), h('span', null, copy('System status', 'Toolbox'))),
-      metaBits ? h('span', { class: 'side-card-meta' }, metaBits) : null
+      h('span', { class: 'side-card-meta' }, missingTools.length ? `${missingTools.length} missing` : (metaBits || 'Ready'))
     ),
     toolSummary,
     toolKeys.length
@@ -1054,6 +1652,7 @@ function buildSidebar(devices, selected) {
     ),
     list,
     nearby,
+    remembered,
     h('div', { class: 'side-footer' }, toolsCard, howCard)
   );
   return side;
@@ -1065,13 +1664,14 @@ function buildDeviceItem(dev, selected) {
   const batteryKnown = typeof dev.battery === 'number' && dev.battery >= 0;
   const batteryLow = batteryKnown && dev.battery <= 20;
   const transport = dev.transport || 'unknown';
-  const sub = [dev.model, dev.os].filter(Boolean).join(' · ') || dev.serial || '—';
+  const sub = [dev.model && dev.model !== dev.name ? dev.model : '', dev.os].filter(Boolean).join(' · ') || dev.serial || dev.address || '—';
   const platform = dev.driver === 'ios' ? 'ios' : 'android';
 
   return h('button', {
     type: 'button',
     class: `device-item dev-${platform}${isSelected ? ' selected' : ''}${online ? '' : ' is-offline'}`,
     'aria-pressed': isSelected ? 'true' : 'false',
+    'data-device-id': dev.id,
     title: deviceName(dev),
     onclick: () => selectDevice(dev.id),
   },
@@ -1092,33 +1692,21 @@ function buildDeviceItem(dev, selected) {
   );
 }
 
-function buildMain(selected, devices, sessions, data) {
-  const top = h('header', { class: 'main-top' },
+function buildMainTop(selected, data) {
+  return h('header', { class: 'main-top' },
     h('div', { class: 'main-top-title' }, icon('bolt'), h('span', null, selected ? copy('Device', 'Departures board') : copy('Devices', 'Welcome aboard'))),
     h('div', { class: 'main-top-meta' },
       state.daemonError
         ? h('span', { class: 'daemon-pill err' }, icon('alert'), h('span', null, 'Daemon unreachable'))
         : h('span', { class: 'daemon-pill ok' }, h('span', { class: 'dot' }), h('span', null, `Daemon online${data.version ? ' · v' + data.version : ''}`)),
-      data.platform ? h('span', { class: 'meta-text' }, data.platform) : null
+      data.platform ? h('span', { class: 'meta-text' }, data.platform) : null,
+      h('button', {
+        type: 'button', class: 'cmdk-trigger', title: 'Open the command palette (Ctrl/⌘ K)',
+        'aria-label': 'Open command palette',
+        onclick: () => openCommandPalette(),
+      }, icon('command'), h('span', null, 'Commands'), h('kbd', null, SHORTCUT_HINT))
     )
   );
-
-  const children = [top];
-  if (state.daemonError) {
-    children.push(h('div', { class: 'conn-banner', role: 'alert' },
-      icon('alert'),
-      h('span', { class: 'conn-banner-text' }, `${state.daemonError} Showing the last known state.`),
-      h('button', { type: 'button', class: 'btn btn-paper btn-xs', onclick: () => startMain() }, icon('refresh'), h('span', null, 'Retry'))
-    ));
-  }
-
-  if (!selected) {
-    children.push(buildEmptyState(devices, data));
-  } else {
-    children.push(buildDeviceHeader(selected));
-    children.push(buildSessionsSection(selected, sessions, devices));
-  }
-  return h('main', { class: 'main', id: 'main', tabindex: '-1' }, children);
 }
 
 function buildEmptyState(devices, data) {
@@ -1207,6 +1795,7 @@ function buildCapChips(caps) {
     return h('span', {
       class: `cap-chip ${on ? 'on' : 'off'}`,
       title: `${label}: ${on ? 'supported' : 'not supported'}`,
+      'aria-label': `${label}: ${on ? 'supported' : 'not supported'}`,
     }, h('span', { class: 'cap-dot', 'aria-hidden': 'true' }), h('span', null, label));
   });
 }
@@ -1230,8 +1819,8 @@ function buildDeviceHeader(dev) {
   const desktoping = pending.launches.has(launchKey('desktop'));
   const disconnectBusy = pending.disconnects.has(dev.id);
   const canMirror = caps.mirror !== false;
-  const canDesktop = !isIOS && caps.virtual_display !== false;
-  const canApps = isIOS ? true : caps.apps !== false;
+  const canDesktop = !isIOS && caps.virtual_display !== false && caps.multi_window !== false;
+  const canApps = caps.apps !== false;
   const canFiles = caps.files === true;
   const isWireless = dev.transport === 'wifi' || dev.transport === 'bluetooth';
   const batteryKnown = typeof dev.battery === 'number' && dev.battery >= 0;
@@ -1308,6 +1897,7 @@ function buildDeviceHeader(dev) {
           h('span', { class: `sticker state-pill state-${dev.state || 'offline'}` }, h('span', { class: 'dot' }), h('span', null, STATE_LABELS[dev.state] || dev.state || 'Offline'))
         )
       ),
+      deviceObject(dev, online, batteryKnown, dev.battery),
       h('div', { class: 'device-title-row' },
         h('h1', { class: 'device-title hero-name' }, deviceName(dev))
       ),
@@ -1335,7 +1925,7 @@ function buildDeviceHeader(dev) {
           title: 'Quality and bandwidth for new Android mirror windows',
           onchange: (event) => setMirrorQuality(event.target.value),
         }, MIRROR_QUALITY_OPTIONS.map(([value, label]) => h('option', { value, selected: value === state.mirrorQuality }, label))),
-        h('span', { class: 'mirror-quality-spec' }, androidMirrorSpec(state.mirrorQuality, transport))
+        h('span', { class: 'mirror-quality-spec' }, androidMirrorSpec(state.mirrorQuality, transport, false))
       ) : null,
       h('div', { class: 'device-header-actions' }, mirrorBtn, desktopBtn, appsBtn, filesBtn, detailsBtn, connBtn),
       h('div', { class: 'device-caps' },
@@ -1377,7 +1967,7 @@ function buildSessionsSection(dev, sessions, devices) {
         h('div', { class: 'section-kicker' }, copy('SESSIONS', 'ON SCREEN NOW')),
         h('h2', { class: 'section-title' }, copy('Active sessions', ['Windows ', h('span', { class: 'wavy' }, 'in flight')])),
         h('p', { class: 'section-sub' }, copy(
-          'Android mirrors and app windows open as native scrcpy windows. iPhone and web viewers open inside PhoneGlide. Stop closes a session.',
+          'Native Android mirrors and app windows open as OS windows. iPhone and web viewers open inside PhoneGlide. Stop closes a session.',
           'Android mirrors and app windows are native scrcpy windows; iPhone viewers open right here in PhoneGlide. Stop closes a session.'
         ))
       ),
@@ -1386,12 +1976,15 @@ function buildSessionsSection(dev, sessions, devices) {
   );
 
   if (!active.length) {
+    const isIOS = dev && dev.driver === 'ios';
     section.appendChild(h('div', { class: 'session-empty' },
       h('span', { class: 'session-empty-icon' }, icon('monitor')),
       h('div', null,
         h('div', { class: 'session-empty-title' }, copy('No open windows', 'No tickets punched yet')),
         h('div', { class: 'session-empty-text' }, copy(
-          `Use Mirror Phone, Desktop, or Apps for ${deviceName(dev)} to open a window. Each Android app opens on its own virtual display.`,
+          isIOS
+            ? `Use Mirror for ${deviceName(dev)} to open the iPhone viewer. Stop ends the stream.`
+            : `Use Mirror, Desktop, or Apps for ${deviceName(dev)} to open a window. Each Android app opens on its own virtual display.`,
           `Use Mirror phone, Desktop, or the App drawer for ${deviceName(dev)}. Each Android app opens on its own virtual display in its own window.`
         ))
       )
@@ -1426,17 +2019,17 @@ function buildSessionCard(s, devName) {
 
   let note;
   if (kind === 'ios-native') {
-    note = 'Native viewer — server-side decode, works in any browser. Stop ends the stream.';
+    note = 'Native viewer — server-side decode, works in any browser.';
   } else if (kind === 'ios-mirror' || (isUrl && s.driver === 'ios')) {
-    note = 'Web viewer — opens in its own browser window. Stop ends the stream.';
+    note = 'Web viewer — opens in PhoneGlide.';
   } else if (kind === 'airplay') {
-    note = 'Native window — AirPlay fallback opened by uxplay (passive). Stop closes it.';
+    note = 'Passive AirPlay fallback opened by UxPlay.';
   } else if (isUrl) {
-    note = 'Web viewer — opens in its own browser window. Stop ends it.';
+    note = 'Web viewer — opens in PhoneGlide.';
   } else if (kind === 'mirror' || kind === 'app' || kind === 'desktop') {
-    note = 'Native window — owned by scrcpy and shown as its own OS window. Stop closes it.';
+    note = 'Native window — owned by scrcpy.';
   } else {
-    note = 'Session managed by the PhoneGlide daemon. Stop ends it.';
+    note = 'Session managed by the PhoneGlide daemon.';
   }
 
   const metaItems = [];
@@ -1464,7 +2057,7 @@ function buildSessionCard(s, devName) {
     onclick: () => stopSession(s),
   }, stopping ? spinner() : icon(active ? 'stop' : 'x'), h('span', null, stopping ? 'Stopping…' : active ? 'Stop' : 'Dismiss')));
 
-  return h('article', { class: `session-card ticket tone-${tone}${dark ? ' tone-dark' : ''} state-${s.state || 'unknown'}${active ? '' : ' is-ended'} kind-${kind}` },
+  return h('article', { class: `session-card ticket tone-${tone}${dark ? ' tone-dark' : ''} state-${s.state || 'unknown'}${active ? '' : ' is-ended'} kind-${kind}`, 'data-session-id': s.id },
     h('div', { class: 'session-top ticket-head' },
       h('span', { class: `kind-badge kind-${kind}` }, icon(KIND_ICONS[kind] || 'cast'), h('span', null, kindLabel)),
       h('span', { class: `state-pill state-${s.state || 'unknown'}` }, h('span', { class: 'dot' }), h('span', null, stateLabel))
@@ -1505,7 +2098,9 @@ function absoluteViewerURL(url) {
   if (!url) return url;
   try {
     const u = new URL(url, location.href);
-    if (state.token && !u.searchParams.has('token')) u.searchParams.set('token', state.token);
+    /* Only attach a token to same-origin URLs when explicitly needed; the
+       iframe viewer/window shares sessionStorage, so the long-lived token no
+       longer needs to appear in iframe URLs or DOM attributes. */
     return u.toString();
   } catch (_) { return url; }
 }
@@ -1516,13 +2111,13 @@ function openExternalWindow(target, title) {
   if (tauriCore()) {
     nativeInvoke('open_viewer', { url: target, title: title || 'PhoneGlide Viewer' }).then((ok) => {
       if (!ok) {
-        const win = window.open(target, '_blank', 'popup,width=1100,height=860');
+        const win = window.open(target, '_blank', 'noopener,noreferrer,popup,width=1100,height=860');
         if (!win) toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open the viewer window.', 'error');
       }
     });
     return;
   }
-  const win = window.open(target, '_blank', 'popup,width=1100,height=860');
+  const win = window.open(target, '_blank', 'noopener,noreferrer,popup,width=1100,height=860');
   if (!win) toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open the viewer window.', 'error');
 }
 
@@ -1533,10 +2128,20 @@ function openInAppOverlay(url, title, opts) {
   const target = absoluteViewerURL(url);
   if (inAppOverlayCleanup) inAppOverlayCleanup();
   const prevFocus = document.activeElement;
-  const closeBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', onclick: () => cleanup() }, icon('x'), h('span', null, 'Close'));
+  const closeBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', 'aria-label': 'Close viewer', title: 'Close viewer', onclick: () => cleanup() }, icon('x'), h('span', null, 'Close'));
   const popBtn = h('button', {
-    type: 'button', class: 'btn btn-paper btn-sm', title: 'Open in a separate window',
-    onclick: () => openExternalWindow(target, title),
+    type: 'button', class: 'btn btn-paper btn-sm', title: 'Open in a separate window', 'aria-label': 'Open in a separate window',
+    onclick: () => {
+      let ext = target;
+      try {
+        const u = new URL(target, location.href);
+        if (u.origin === location.origin && u.searchParams.get('embed') === '1') {
+          u.searchParams.delete('embed');
+          ext = u.toString();
+        }
+      } catch (_) { /* keep target */ }
+      openExternalWindow(ext, title);
+    },
   }, icon('external'), h('span', null, 'Window'));
   const bar = h('div', { class: 'inapp-bar' },
     h('div', { class: 'inapp-title' }, icon(opts.icon || 'cast'), h('span', null, title || 'PhoneGlide')),
@@ -1544,25 +2149,44 @@ function openInAppOverlay(url, title, opts) {
   );
   const frame = h('iframe', {
     class: 'inapp-frame', src: target, title: title || 'PhoneGlide',
-    allow: 'fullscreen; clipboard-read; clipboard-write; autoplay',
+    allow: 'fullscreen; autoplay',
   });
-  const root = h('div', { class: 'inapp-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title || 'PhoneGlide viewer' }, bar, frame);
+  const root = h('div', { class: 'inapp-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title || 'PhoneGlide viewer', tabindex: '-1' }, bar, frame);
+  const appRoot = document.getElementById('app');
+  if (appRoot && 'inert' in appRoot) appRoot.inert = true;
+  document.body.classList.add('overlay-open');
   const onKey = (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       cleanup();
     }
   };
+  const onMessage = (event) => {
+    if (event.origin !== location.origin) return;
+    if (event.source !== frame.contentWindow) return;
+    if (event.data && event.data.type === 'pg-close-overlay') cleanup();
+  };
   function cleanup() {
     window.removeEventListener('keydown', onKey, true);
-    if (root.parentNode) root.parentNode.removeChild(root);
+    window.removeEventListener('message', onMessage);
+    document.body.classList.remove('overlay-open');
+    if (appRoot && 'inert' in appRoot) appRoot.inert = false;
     if (inAppOverlayCleanup === cleanup) inAppOverlayCleanup = null;
-    try { if (prevFocus && prevFocus.focus) prevFocus.focus(); } catch (_) { /* ignore */ }
+    if (root.parentNode) {
+      if (prefersReducedMotion()) root.remove();
+      else {
+        root.classList.add('closing');
+        setTimeout(() => { if (root.parentNode) root.remove(); }, 150);
+      }
+    }
+    try { if (prevFocus && prevFocus.focus && document.contains(prevFocus)) prevFocus.focus(); } catch (_) { /* ignore */ }
+    if (state.token && !state.panel) setTimeout(() => pollState(), prefersReducedMotion() ? 0 : 160);
   }
   window.addEventListener('keydown', onKey, true);
+  window.addEventListener('message', onMessage);
   inAppOverlayCleanup = cleanup;
   document.body.appendChild(root);
-  setTimeout(() => { try { closeBtn.focus(); } catch (_) { /* ignore */ } }, 0);
+  setTimeout(() => { try { root.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }, 0);
 }
 
 async function openSessionUrl(url, title) {
@@ -1575,7 +2199,6 @@ function openPanelUrl(name, deviceId) {
   params.set('panel', name);
   params.set('device', deviceId);
   params.set('embed', '1');
-  if (state.token) params.set('token', state.token);
   return `${location.pathname}?${params.toString()}`;
 }
 
@@ -1594,11 +2217,13 @@ async function launchSession(dev, body, opts) {
 
   try {
     const session = await api('/api/sessions', { method: 'POST', body: Object.assign({ device_id: dev.id }, body) });
-    toast(`Started ${session && session.title ? session.title : (KIND_LABELS[body.kind] || 'session')}`, 'success');
     if (session && session.state === 'error') {
       toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${session.error || 'viewer failed to start'}`, 'error');
-    } else if (session && typeof session.url === 'string' && session.url) {
-      openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+    } else {
+      toast(`Started ${session && session.title ? session.title : (KIND_LABELS[body.kind] || 'session')}`, 'success');
+      if (session && typeof session.url === 'string' && session.url) {
+        openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+      }
     }
   } catch (e) {
     if (e && e.status !== 401) toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${e.message}`, 'error');
@@ -1673,10 +2298,11 @@ async function connectAddress(address, btnEl) {
 /* ------------------------------------------------------------------ */
 
 function openModal(opts) {
-  closeModal(true);
+  opts = opts || {};
+  if (!opts.stack) closeModal(true, true);
   const root = document.getElementById('modal-root');
   if (!root) return null;
-  const titleId = 'modal-title';
+  const titleId = 'modal-title' + (opts.stack && state.modalStack.length ? `-${state.modalStack.length + 1}` : '');
   const bodyEl = h('div', { class: 'modal-body' });
   const closeBtn = h('button', { type: 'button', class: 'icon-btn modal-close', 'aria-label': 'Close dialog', onclick: () => closeModal() }, icon('x'));
   const dialog = h('div', {
@@ -1710,42 +2336,83 @@ function openModal(opts) {
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   });
 
-  state.lastFocus = document.activeElement;
-  state.modalCleanup = typeof opts.onClose === 'function' ? opts.onClose : null;
-  root.replaceChildren(overlay);
+  if (state.modalStack.length) {
+    const top = state.modalStack[state.modalStack.length - 1];
+    if (top.overlay) {
+      if ('inert' in top.overlay) top.overlay.inert = true;
+      top.overlay.setAttribute('aria-hidden', 'true');
+    }
+  }
+  const entry = {
+    overlay,
+    cleanup: typeof opts.onClose === 'function' ? opts.onClose : null,
+    lastFocus: document.activeElement,
+    controller: null,
+  };
+  const controller = { bodyEl, dialog, closeBtn, close: closeModal };
+  entry.controller = controller;
+  state.modalStack.push(entry);
+  state.lastFocus = entry.lastFocus;
+  root.appendChild(overlay);
   const appRoot = document.getElementById('app');
   if (appRoot && 'inert' in appRoot) appRoot.inert = true;
   document.body.classList.add('modal-open');
   setTimeout(() => {
     if (!dialog.isConnected) return;
-    const focusable = dialog.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button, .modal-close');
+    const focusable = dialog.querySelector('.modal-body input:not([type="hidden"]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea:not([disabled]), .modal-body button:not([disabled])')
+      || dialog.querySelector('.modal-close');
     if (focusable) { try { focusable.focus(); } catch (_) { /* ignore */ } }
   }, 0);
-  return { bodyEl, dialog, closeBtn, close: closeModal };
+  return controller;
 }
 
-function closeModal(immediate) {
+function closeModal(immediate, closeAll) {
   const root = document.getElementById('modal-root');
   if (!root) return;
-  const cleanup = state.modalCleanup;
-  state.modalCleanup = null;
-  if (cleanup) { try { cleanup(); } catch (_) { /* ignore */ } }
-  const overlay = root.firstElementChild;
-  document.body.classList.remove('modal-open');
-  const appRoot = document.getElementById('app');
-  if (appRoot && 'inert' in appRoot) appRoot.inert = false;
-  if (!overlay) { state.lastFocus = null; return; }
-  const focusTarget = state.lastFocus;
-  state.lastFocus = null;
-  if (immediate) {
-    root.replaceChildren();
-  } else {
+  const stack = state.modalStack;
+  if (!stack.length) {
+    state.lastFocus = null;
+    return;
+  }
+  const entries = closeAll ? stack.splice(0, stack.length).reverse() : [stack.pop()];
+  const instant = immediate || prefersReducedMotion();
+  for (const entry of entries) {
+    const cleanup = entry.cleanup;
+    if (cleanup) { try { cleanup(); } catch (_) { /* ignore */ } }
+    const overlay = entry.overlay;
+    if (!overlay || !overlay.isConnected) continue;
+    if (instant) {
+      overlay.remove();
+      continue;
+    }
     overlay.classList.add('closing');
-    setTimeout(() => { if (overlay.parentNode === root) root.replaceChildren(); }, 160);
+    overlay.setAttribute('aria-hidden', 'true');
+    if ('inert' in overlay) overlay.inert = true;
+    setTimeout(() => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 170);
   }
-  if (focusTarget && typeof focusTarget.focus === 'function' && document.contains(focusTarget)) {
+  const remaining = stack.length ? stack[stack.length - 1] : null;
+  if (remaining && remaining.overlay) {
+    if ('inert' in remaining.overlay) remaining.overlay.inert = false;
+    remaining.overlay.removeAttribute('aria-hidden');
+    state.lastFocus = remaining.lastFocus;
+    state.modalCleanup = remaining.cleanup;
+  } else {
+    state.lastFocus = null;
+    state.modalCleanup = null;
+    document.body.classList.remove('modal-open');
+    const appRoot = document.getElementById('app');
+    if (appRoot && 'inert' in appRoot) appRoot.inert = false;
+  }
+  const focusTarget = entries.length ? entries[entries.length - 1].lastFocus : null;
+  if (!closeAll && focusTarget && typeof focusTarget.focus === 'function' && document.contains(focusTarget)) {
     try { focusTarget.focus(); } catch (_) { /* ignore */ }
+  } else if (closeAll) {
+    const top = remaining ? remaining.lastFocus : null;
+    if (top && typeof top.focus === 'function' && document.contains(top)) {
+      try { top.focus(); } catch (_) { /* ignore */ }
+    }
   }
+  if (!remaining && state.token && !state.panel && state.data) pollState();
 }
 
 /* In-app confirmation sheet (replaces window.confirm; focus-trapped and themed). */
@@ -1763,6 +2430,7 @@ function confirmAction(opts) {
       subtitle: opts.message || '',
       className: 'confirm-modal',
       dismissOnBackdrop: false,
+      stack: true,
       onClose: () => { if (!settled) { settled = true; resolve(false); } },
     });
     if (!modal) { settled = true; resolve(false); return; }
@@ -1773,6 +2441,223 @@ function confirmAction(opts) {
       try { (opts.danger ? cancelBtn : okBtn).focus(); } catch (_) { /* ignore */ }
     }, 0);
   });
+}
+
+/* Command palette: fast keyboard-first navigation + actions (Ctrl/⌘ K). */
+let cmdkCleanup = null;
+
+function copyTextFallback(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  let ok = false;
+  try { ta.select(); ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function copyToClipboard(text, label) {
+  if (!text) return;
+  let ok = true;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+    } else {
+      ok = copyTextFallback(text);
+    }
+  } catch (_) {
+    ok = copyTextFallback(text);
+  }
+  if (ok) toast(`${label || 'Value'} copied`, 'success');
+  else toast(`Could not copy ${(label || 'value').toLowerCase()} — select and copy it manually.`, 'error');
+}
+
+function openCommandPalette() {
+  if (cmdkCleanup) cmdkCleanup(true);
+  for (const old of document.querySelectorAll('.cmdk-overlay.closing')) old.remove();
+  if (!state.token || state.panel || !state.data) return;
+  const data = state.data;
+  const devices = data.devices || [];
+  const selected = devices.find(d => d.id === state.selectedId) || null;
+  const buildCommands = () => {
+    const cmds = [];
+    for (const dev of devices) {
+      cmds.push({
+        group: 'Devices', icon: 'phone', label: `Select ${deviceName(dev)}`,
+        hint: `${dev.os || dev.driver || ''} · ${STATE_LABELS[dev.state] || dev.state || ''}`.trim(),
+        keywords: `${deviceName(dev)} ${dev.id} ${dev.os || ''}`,
+        run: () => selectDevice(dev.id),
+      });
+    }
+    if (selected) {
+      const caps = selected.capabilities || {};
+      const online = deviceOnline(selected);
+      const isIOS = selected.driver === 'ios';
+      if (online && caps.mirror !== false) cmds.push({ group: 'Device', icon: 'cast', label: `Mirror ${deviceName(selected)}`, hint: '', keywords: 'mirror cast screen', run: () => launchSession(selected, { kind: 'mirror' }, { pendingKey: 'mirror' }) });
+      if (online && !isIOS && caps.virtual_display !== false && caps.multi_window !== false) {
+        cmds.push({ group: 'Device', icon: 'monitor', label: 'Open desktop display', hint: '', keywords: 'desktop virtual display mode', run: () => launchSession(selected, { kind: 'desktop' }, { pendingKey: 'desktop' }) });
+      }
+      if (online && caps.apps !== false) cmds.push({ group: 'Device', icon: 'grid', label: 'Open app drawer', hint: '', keywords: 'apps applications launch', run: () => openPanel('apps', selected.id) });
+      if (online && caps.files === true) cmds.push({ group: 'Device', icon: 'folder', label: 'Browse files', hint: '', keywords: 'files storage sdcard', run: () => openPanel('files', selected.id) });
+      cmds.push({ group: 'Device', icon: 'info', label: 'Device details', hint: '', keywords: 'details info specs capabilities', run: () => openPanel('device', selected.id) });
+      if (selected.address) cmds.push({ group: 'Device', icon: 'copy', label: `Copy address ${selected.address}`, hint: selected.transport || '', keywords: 'copy ip address clipboard', run: () => copyToClipboard(selected.address, 'Address') });
+      if (online && caps.mirror !== false) cmds.push({ group: 'Device', icon: 'sliders', label: 'Change mirror quality…', hint: state.mirrorQuality, keywords: 'quality bitrate fps adaptive sharp data saver', run: () => openFeaturesModal() });
+    }
+    cmds.push(
+      { group: 'Actions', icon: 'link', label: 'Pair a phone over Wi-Fi…', hint: '', keywords: 'pair wireless code adb', run: () => openWirelessModal('pair') },
+      { group: 'Actions', icon: 'plus', label: 'Add device / connect by address…', hint: '', keywords: 'add connect direct ip wireless', run: () => openWirelessModal('direct') },
+      { group: 'Actions', icon: 'bluetooth', label: 'Bluetooth setup…', hint: '', keywords: 'bluetooth pan tether', run: () => openBluetoothModal() },
+      { group: 'Actions', icon: 'refresh', label: 'Refresh devices and sessions', hint: '', keywords: 'refresh reload rescan usb', run: () => forceRefresh(true) },
+      { group: 'Actions', icon: 'sliders', label: 'Open features & settings…', hint: '', keywords: 'features settings toggles decoder mirror quality', run: () => openFeaturesModal() }
+    );
+    for (const t of THEMES) {
+      const label = t.id === 'auto' ? 'Auto (follow system)' : t.label;
+      cmds.push({
+        group: 'Appearance', icon: t.icon, label: `Theme: ${label}`, hint: t.id === currentTheme() ? 'active' : '',
+        keywords: `theme appearance color ${t.id} ${t.label} ${t.title}`,
+        run: () => applyTheme(t.id, true),
+      });
+    }
+    return cmds;
+  };
+  const allCommands = buildCommands();
+  let visible = allCommands;
+  let active = 0;
+  const prevFocus = document.activeElement;
+  const listEl = h('div', { class: 'cmdk-list', role: 'listbox', id: 'cmdk-list' });
+  const inputEl = h('input', {
+    class: 'cmdk-input', type: 'text', placeholder: 'Search devices, actions, panels, themes…',
+    'aria-label': 'Search commands',
+    role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'cmdk-list', 'aria-autocomplete': 'list',
+    autocomplete: 'off', spellcheck: 'false',
+  });
+  let itemEls = [];
+  function runActive(index) {
+    const cmd = visible[index];
+    if (!cmd) return;
+    cleanup(true);
+    setTimeout(() => { try { cmd.run(); } catch (e) { toast((e && e.message) || 'Command failed', 'error'); } }, 0);
+  }
+  function paintActive(scroll) {
+    if (!visible.length) {
+      inputEl.removeAttribute('aria-activedescendant');
+      return;
+    }
+    active = Math.max(0, Math.min(visible.length - 1, active));
+    for (let i = 0; i < itemEls.length; i++) {
+      const el = itemEls[i];
+      const on = i === active;
+      el.classList.toggle('is-active', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+    const current = itemEls[active];
+    if (current) {
+      inputEl.setAttribute('aria-activedescendant', current.id);
+      if (scroll) {
+        /* Scroll only the palette list, never the page behind the dialog. */
+        const top = current.offsetTop;
+        const bottom = top + current.offsetHeight;
+        if (top < listEl.scrollTop) listEl.scrollTop = top - 4;
+        else if (bottom > listEl.scrollTop + listEl.clientHeight) listEl.scrollTop = bottom - listEl.clientHeight + 4;
+      }
+    }
+  }
+  function setActive(index, scroll) {
+    if (!visible.length) return;
+    active = ((index % visible.length) + visible.length) % visible.length;
+    paintActive(scroll);
+  }
+  function renderList() {
+    if (countEl) countEl.textContent = `${visible.length} of ${allCommands.length} commands`;
+    if (!visible.length) {
+      itemEls = [];
+      listEl.replaceChildren(h('div', { class: 'cmdk-empty' }, `No commands match “${inputEl.value}”`));
+      inputEl.removeAttribute('aria-activedescendant');
+      return;
+    }
+    active = Math.max(0, Math.min(visible.length - 1, active));
+    const nodes = [];
+    itemEls = [];
+    let lastGroup = '';
+    visible.forEach((cmd, index) => {
+      if (cmd.group !== lastGroup) {
+        lastGroup = cmd.group;
+        nodes.push(h('div', { class: 'cmdk-group', role: 'presentation' }, cmd.group));
+      }
+      const item = h('button', {
+        type: 'button', class: 'cmdk-item', role: 'option',
+        id: `cmdk-item-${index}`, 'aria-selected': 'false', tabindex: '-1',
+        onmousemove: () => { if (active !== index) { active = index; paintActive(false); } },
+        onclick: () => runActive(index),
+      }, icon(cmd.icon), h('span', { class: 'cmdk-item-label' }, cmd.label), cmd.hint ? h('span', { class: 'cmdk-item-hint' }, cmd.hint) : null);
+      itemEls.push(item);
+      nodes.push(item);
+    });
+    listEl.replaceChildren(...nodes);
+    paintActive(true);
+  }
+  function filterList() {
+    const q = inputEl.value.trim().toLowerCase();
+    const terms = q.split(/\s+/).filter(Boolean);
+    visible = !terms.length ? allCommands : allCommands.filter(cmd => {
+      const hay = `${cmd.group} ${cmd.label} ${cmd.hint || ''} ${cmd.keywords || ''}`.toLowerCase();
+      return terms.every(t => hay.indexOf(t) !== -1);
+    });
+    active = 0;
+    renderList();
+  }
+    const countEl = h('span', null, `${visible.length} of ${allCommands.length} commands`);
+  const overlay = h('div', { class: 'cmdk-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette', onmousedown: (e) => { if (e.target === overlay) cleanup(); } },
+    h('div', { class: 'cmdk' },
+      h('div', { class: 'cmdk-input-row' }, icon('search'), inputEl, h('span', { class: 'cmdk-kbd' }, 'ESC')),
+      listEl,
+      h('div', { class: 'cmdk-foot' },
+        h('span', null, '↑↓ navigate · Enter run · Esc close'),
+        countEl
+      )
+    )
+  );
+  inputEl.addEventListener('input', filterList);
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cleanup(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); if (visible.length) setActive(active + 1, true); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (visible.length) setActive(active - 1, true); }
+    else if (e.key === 'Enter') { e.preventDefault(); runActive(active); }
+    else if (e.key === 'Tab') { e.preventDefault(); inputEl.focus(); }
+  });
+  function cleanup(immediate) {
+    if (cmdkCleanup !== cleanup) return;
+    document.removeEventListener('keydown', onGlobalKey, true);
+    if (overlay.parentNode) {
+      if (immediate || prefersReducedMotion()) {
+        overlay.remove();
+      } else {
+        overlay.classList.add('closing');
+        setTimeout(() => { if (overlay.parentNode) overlay.remove(); }, 130);
+      }
+    }
+    const appRoot = document.getElementById('app');
+    if (appRoot && 'inert' in appRoot) appRoot.inert = false;
+    document.body.classList.remove('modal-open');
+    cmdkCleanup = null;
+    if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+      try { prevFocus.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+    }
+  }
+  function onGlobalKey(e) {
+    if (e.key === 'Escape' && document.querySelector('.cmdk-overlay:not(.closing)')) { e.preventDefault(); e.stopPropagation(); cleanup(); }
+  }
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onGlobalKey, true);
+  const appRoot = document.getElementById('app');
+  if (appRoot && 'inert' in appRoot) appRoot.inert = true;
+  document.body.classList.add('modal-open');
+  cmdkCleanup = cleanup;
+  renderList();
+  requestAnimationFrame(() => { try { inputEl.focus(); } catch (_) { /* ignore */ } });
 }
 
 function setButtonBusy(btn, text) {
@@ -1843,25 +2728,49 @@ function openWirelessModal(initialTab, prefillAddress) {
     return slot;
   }
 
-  function switchTab(id) {
+  function switchTab(id, focusTab) {
     if (busy || id === activeTab) return;
     activeTab = id;
-    renderTabs();
+    renderTabs(Boolean(focusTab));
   }
 
-  function renderTabs() {
+  function renderTabs(focusTab) {
     if (closed) return;
-    tabsBar.replaceChildren(...tabs.map(t => h('button', {
+    const buttons = tabs.map(t => h('button', {
       type: 'button',
       role: 'tab',
+      id: 'connect-tab-' + t.id,
       class: `tab${activeTab === t.id ? ' active' : ''}`,
       'aria-selected': activeTab === t.id ? 'true' : 'false',
-      onclick: () => switchTab(t.id),
-    }, icon(t.icon), h('span', null, t.label))));
+      'aria-controls': 'connect-tabpanel-' + t.id,
+      tabindex: activeTab === t.id ? '0' : '-1',
+      'data-tab': t.id,
+      onclick: () => switchTab(t.id, true),
+    }, icon(t.icon), h('span', null, t.label)));
+    tabsBar.replaceChildren(...buttons);
+    content.id = 'connect-tabpanel-' + activeTab;
+    content.setAttribute('role', 'tabpanel');
+    content.setAttribute('aria-labelledby', 'connect-tab-' + activeTab);
     if (activeTab === 'pair') renderPairForm();
     else if (activeTab === 'direct') renderDirectForm();
     else renderIphoneForm();
+    if (focusTab) {
+      const active = tabsBar.querySelector('[aria-selected="true"]');
+      if (active) active.focus();
+    }
   }
+  tabsBar.addEventListener('keydown', (e) => {
+    const current = tabs.findIndex(t => t.id === activeTab);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (current + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      switchTab(tabs[next].id, true);
+    }
+  });
 
   function renderPairForm() {
     const host = h('input', { class: 'input', id: 'pair-host', placeholder: '192.168.1.8', inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false', required: true });
@@ -1889,15 +2798,22 @@ function openWirelessModal(initialTab, prefillAddress) {
         setButtonBusy(submit, 'Pairing…');
         try {
           const res = await api('/api/pair/wireless', { method: 'POST', body: { host: hval, port: pval, code: cval } });
+          if (closed) return;
           toast((res && res.message) || `Paired with ${hval}`, 'success');
           if (res && res.connected) toast(`Connected to ${res.connected}`, 'success');
           busy = false;
           await forceRefresh(false);
-          closeModal();
+          if (!closed) closeModal();
         } catch (ex) {
           busy = false;
           resetButton(submit, 'link', 'Pair device');
           if (ex && ex.status === 401) return;
+          if (ex && ex.data && ex.data.paired) {
+            err.textContent = `${ex.data.error || 'Paired, but automatic connect failed.'} — open Direct connect and enter the phone’s current Wireless debugging IP:port.`;
+            toast('Paired, but not connected yet', 'error');
+            await forceRefresh(false);
+            return;
+          }
           err.textContent = (ex && ex.message) || 'Pairing failed.';
           toast(`Pairing failed: ${(ex && ex.message) || 'unknown error'}`, 'error');
         }
@@ -1957,10 +2873,11 @@ function openWirelessModal(initialTab, prefillAddress) {
         setButtonBusy(submit, 'Connecting…');
         try {
           const res = await api('/api/connect', { method: 'POST', body: { driver: 'android', address: value } });
+          if (closed) return;
           toast((res && res.message) || `Connected to ${value}`, 'success');
           busy = false;
           await refreshAfterMutation();
-          closeModal();
+          if (!closed) closeModal();
         } catch (ex) {
           busy = false;
           resetButton(submit, 'wifi', 'Connect');
@@ -2000,9 +2917,28 @@ function openWirelessModal(initialTab, prefillAddress) {
       suggestions = h('div', { class: 'modal-hint warn' }, icon('alert'), h('span', null, `mDNS discovery: ${mdnsError}`));
     }
 
+    const saved = (state.data && Array.isArray(state.data.savedEndpoints)) ? state.data.savedEndpoints : [];
+    let remembered = null;
+    if (saved.length) {
+      remembered = h('div', { class: 'suggestion-box remembered-box' },
+        h('div', { class: 'suggestion-title' }, 'Remembered devices'),
+        ...saved.slice(0, 8).map(ep => h('div', { class: 'suggestion-row' },
+          h('div', { class: 'suggestion-info' },
+            h('div', { class: 'suggestion-name' }, String(ep)),
+            h('div', { class: 'suggestion-addr' }, 'Saved wireless address · reconnects automatically when reachable')
+          ),
+          h('button', {
+            type: 'button', class: 'btn btn-paper btn-xs',
+            onclick: () => { address.value = String(ep); address.focus(); },
+          }, h('span', null, 'Use'))
+        ))
+      );
+    }
+
     content.replaceChildren(
       h('p', { class: 'modal-p', text: 'Connect to a phone that is already listening for ADB over Wi-Fi. On Android 11+, use the IP address and port shown under Wireless debugging. If you omit the port, 5555 is used.' }),
       form,
+      remembered,
       networkBox('direct', (ip) => { address.value = `${ip}:5555`; address.focus(); }),
       suggestions,
       h('div', { class: 'modal-hint' },
@@ -2099,6 +3035,7 @@ async function openFeaturesModal() {
   let features = null;
   let currentDecoder = 'native';
   let currentQuality = 'auto';
+  let closed = false;
   try {
     const res = await api('/api/settings');
     features = (res && res.features) || {};
@@ -2113,6 +3050,7 @@ async function openFeaturesModal() {
     subtitle: 'Choose which capabilities are available on this computer. Changes apply to every connected device.',
     className: 'modal-wide features-modal',
     dismissOnBackdrop: false,
+    onClose: () => { closed = true; },
   });
   if (!modal) return;
   const errorEl = h('div', { class: 'form-error', role: 'alert' });
@@ -2139,7 +3077,7 @@ async function openFeaturesModal() {
     ['webcodecs', 'Browser HEVC (WebCodecs)'],
     ['auto', 'Auto (HEVC on macOS, Native elsewhere)'],
   ];
-  const decoderSelect = h('select', { class: 'input feature-select', id: 'ios-decoder' },
+  const decoderSelect = h('select', { class: 'input feature-select', id: 'ios-decoder', 'aria-labelledby': 'ios-decoder-label' },
     decoderOptions.map(([value, label]) => h('option', { value, selected: value === currentDecoder }, label))
   );
   decoderSelect.value = currentDecoder;
@@ -2150,7 +3088,7 @@ async function openFeaturesModal() {
     ['sharp', 'Sharp (best detail, more bandwidth)'],
     ['data_saver', 'Data saver (slow links / hotspot)'],
   ];
-  const qualitySelect = h('select', { class: 'input feature-select', id: 'mirror-quality' },
+  const qualitySelect = h('select', { class: 'input feature-select', id: 'mirror-quality', 'aria-labelledby': 'mirror-quality-label' },
     qualityOptions.map(([value, label]) => h('option', { value, selected: value === currentQuality }, label))
   );
   qualitySelect.value = currentQuality;
@@ -2158,8 +3096,8 @@ async function openFeaturesModal() {
     h('div', { class: 'feature-group-title' }, 'Mirror performance'),
     h('div', { class: 'feature-row feature-select-row' },
       h('span', { class: 'feature-copy' },
-        h('span', { class: 'feature-row-title' }, 'Mirror quality'),
-        h('span', { class: 'feature-row-desc' }, 'Used by Android mirror windows and new iPhone streams. Adaptive lowers resolution, quality, and frame rate when bandwidth is tight — including phone hotspots and slow Wi-Fi. You can also change it from the iPhone viewer toolbar.')
+        h('span', { class: 'feature-row-title', id: 'mirror-quality-label' }, 'Mirror quality'),
+        h('span', { class: 'feature-row-desc' }, 'Used by Android mirror windows and iPhone streams. Changing it restarts active Android windows with the new quality and updates new iPhone streams live. Adaptive lowers resolution, quality, and frame rate when bandwidth is tight — including phone hotspots and slow Wi-Fi. You can also change it from the iPhone viewer toolbar.')
       ),
       qualitySelect
     )
@@ -2168,7 +3106,7 @@ async function openFeaturesModal() {
     h('div', { class: 'feature-group-title' }, 'iPhone mirror decoder'),
     h('div', { class: 'feature-row feature-select-row' },
       h('span', { class: 'feature-copy' },
-        h('span', { class: 'feature-row-title' }, 'Decoder for new iPhone mirror sessions'),
+        h('span', { class: 'feature-row-title', id: 'ios-decoder-label' }, 'Decoder for iPhone mirror sessions'),
         h('span', { class: 'feature-row-desc' }, 'Native decodes on this computer and works in every browser. Browser HEVC uses pymobiledevice3 serve-web and needs browser WebCodecs HEVC support.')
       ),
       decoderSelect
@@ -2195,12 +3133,14 @@ async function openFeaturesModal() {
     setButtonBusy(saveBtn, 'Saving…');
     try {
       await api('/api/settings', { method: 'PATCH', body: { features: updates, ios_decoder: decoderSelect.value, mirror_quality: qualitySelect.value } });
+      state.mirrorQuality = qualitySelect.value;
+      if (closed) return;
       toast('Features updated', 'success');
       await forceRefresh(false);
-      closeModal();
+      if (!closed) closeModal();
     } catch (e) {
       resetButton(saveBtn, 'check', 'Save');
-      if (e && e.status === 401) return;
+      if (closed || (e && e.status === 401)) return;
       errorEl.textContent = (e && e.message) || 'Could not save features.';
     }
   });
@@ -2212,7 +3152,7 @@ async function openFeaturesModal() {
 }
 
 function openBluetoothModal() {
-  const ui = { status: null, loading: true, error: '', scanning: false, busy: {}, timer: null, closed: false };
+  const ui = { status: null, loading: true, error: '', scanning: false, busy: {}, timer: null, closed: false, lastSig: '' };
   const shell = h('div', { class: 'bt-shell' });
   const modal = openModal({
     title: 'Bluetooth setup',
@@ -2253,12 +3193,15 @@ function openBluetoothModal() {
     if (st.error) nodes.push(notice('warn', 'alert', 'Bluetooth reported an error', String(st.error)));
 
     if (!available) {
+      const poweredOff = st.powered === false;
       nodes.push(h('div', { class: 'bt-status-card card' },
         h('div', { class: 'bt-status-top' },
-          h('span', { class: 'sticker state-pill state-offline' }, h('span', { class: 'dot' }), h('span', null, 'Unavailable')),
-          h('span', { class: 'meta-text' }, 'Bluetooth-assisted setup is Linux only')
+          h('span', { class: 'sticker state-pill state-offline' }, h('span', { class: 'dot' }), h('span', null, poweredOff ? 'Powered off' : 'Unavailable')),
+          h('span', { class: 'meta-text' }, poweredOff ? 'Bluetooth adapter is off' : 'Bluetooth-assisted setup is Linux only')
         ),
-        h('div', { class: 'bt-status-text' }, 'PhoneGlide uses BlueZ (bluetoothctl) for pairing and NetworkManager (nmcli) to join the phone’s Bluetooth PAN. On this host those tools are not available. Use USB or Wi-Fi pairing instead.')
+        h('div', { class: 'bt-status-text' }, poweredOff
+          ? 'Turn Bluetooth on (for example with bluetoothctl power on or your desktop settings), then re-check to scan for phones.'
+          : 'PhoneGlide uses BlueZ (bluetoothctl) for pairing and NetworkManager (nmcli) to join the phone’s Bluetooth PAN. On this host those tools are not available. Use USB or Wi-Fi pairing instead.')
       ));
       nodes.push(h('div', { class: 'modal-actions' },
         h('button', { type: 'button', class: 'btn btn-paper', onclick: () => loadStatus(true) }, icon('refresh'), h('span', null, 'Re-check'))
@@ -2386,7 +3329,12 @@ function openBluetoothModal() {
       if (showLoading) ui.loading = false;
     }
     ui.loading = false;
-    if (!ui.closed) renderBt();
+    if (ui.closed) return;
+    const sig = JSON.stringify({ status: ui.status, error: ui.error });
+    if (showLoading || sig !== ui.lastSig) {
+      ui.lastSig = sig;
+      renderBt();
+    }
   }
 
   async function scanBt() {
@@ -2419,6 +3367,7 @@ function openBluetoothModal() {
       if (e && e.status !== 401) toast(`Bluetooth action failed: ${(e && e.message) || 'unknown error'}`, 'error');
     } finally {
       delete ui.busy[key];
+      ui.lastSig = '';
       if (!ui.closed) await loadStatus(false);
       refreshAfterMutation();
     }
@@ -2494,6 +3443,7 @@ function setupAppsPanel() {
     includeSystem: params.get('all') === '1',
     launching: new Set(),
     seq: 0,
+    polling: false,
     driver: String(deviceId).indexOf('ios:') === 0 ? 'ios' : 'android',
   };
 
@@ -2505,7 +3455,11 @@ function setupAppsPanel() {
     class: 'input search-input', id: 'apps-search', type: 'search', placeholder: 'Search apps by name or package…',
     'aria-label': 'Search apps', autocomplete: 'off', spellcheck: 'false',
   });
-  searchInput.addEventListener('input', () => { ui.search = searchInput.value; renderList(); });
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { searchTimer = null; ui.search = searchInput.value; renderList(); }, 50);
+  });
 
   const sysCheck = h('input', { type: 'checkbox', checked: ui.includeSystem, id: 'apps-system', class: 'switch-input' });
   sysCheck.addEventListener('change', () => { ui.includeSystem = sysCheck.checked; load(true); });
@@ -2588,11 +3542,20 @@ function setupAppsPanel() {
   function renderList() {
     const canOpen = canOpenApps();
     if (ui.loading) {
-      listEl.replaceChildren(listState(spinner(), 'Loading apps…'));
-      countEl.textContent = '';
-      return;
+      if (!ui.apps.length) {
+        listEl.classList.remove('is-busy');
+        countEl.textContent = 'Loading…';
+        listEl.replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'app-tile app-skeleton', 'aria-hidden': 'true' },
+          h('span', { class: 'sk sk-glyph' }),
+          h('span', { class: 'sk sk-line' }),
+          h('span', { class: 'sk sk-line short' })
+        )));
+        return;
+      }
+      /* Refresh with existing apps: keep the grid mounted and dim it until fresh data arrives. */
     }
     if (ui.error) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(errorState('Could not load apps', ui.error, () => load(true)));
       countEl.textContent = '';
       return;
@@ -2603,6 +3566,7 @@ function setupAppsPanel() {
     countEl.textContent = `${filtered.length} of ${ui.apps.length} app${ui.apps.length === 1 ? '' : 's'}`;
 
     if (!filtered.length) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(h('div', { class: 'list-state app-empty' },
         icon('grid'),
         h('div', { class: 'list-state-body' },
@@ -2627,7 +3591,7 @@ function setupAppsPanel() {
       const tone = toneForPackage(app.package);
       const dark = DARK_TONES.has(tone);
       const tile = h('div', {
-        class: `app-row app-tile tile-${tone}${dark ? ' tile-dark' : ''}${disabled && !launching ? ' is-disabled' : ''}`,
+        class: `app-row app-tile tile-${tone}${dark ? ' tile-dark' : ''}${disabled && !launching ? ' is-disabled' : ''}${launching ? ' is-launching' : ''}`,
         role: canOpen ? 'button' : 'listitem',
         tabindex: canOpen && !disabled ? '0' : null,
         title: canOpen ? reason : null,
@@ -2639,7 +3603,9 @@ function setupAppsPanel() {
       },
         h('div', { class: 'app-tile-top' },
           h('div', { class: 'app-glyph', 'aria-hidden': 'true' }, initial),
-          app.system ? h('span', { class: 'badge badge-sys' }, 'system') : null
+          launching
+            ? h('span', { class: 'app-tile-spinner', 'aria-label': 'Opening' }, spinner())
+            : (app.system ? h('span', { class: 'badge badge-sys' }, 'system') : null)
         ),
         h('div', { class: 'app-info' },
           h('div', { class: 'app-name-row' },
@@ -2657,6 +3623,7 @@ function setupAppsPanel() {
       tile.style.setProperty('--i', String(Math.min(idx, 12)));
       return tile;
     }));
+    listEl.classList.toggle('is-busy', ui.loading);
   }
 
   async function openApp(app) {
@@ -2688,11 +3655,15 @@ function setupAppsPanel() {
           }
         }
       } else {
-        await api('/api/sessions', {
+        const session = await api('/api/sessions', {
           method: 'POST',
           body: { device_id: deviceId, kind: 'app', package: app.package, title: appTitle(app) },
         });
-        toast(`Opening ${appTitle(app)} in a new window`, 'success');
+        if (session && session.state === 'error') {
+          toast(`Could not open ${appTitle(app)}: ${session.error || 'window failed to start'}`, 'error');
+        } else {
+          toast(`Opening ${appTitle(app)} in a new window`, 'success');
+        }
       }
     } catch (e) {
       if (e && e.status !== 401) toast(`Could not open ${appTitle(app)}: ${(e && e.message) || 'unknown error'}`, 'error');
@@ -2764,7 +3735,8 @@ function setupAppsPanel() {
   };
   let lastSig = sig();
   const timer = setInterval(async () => {
-    if (document.hidden || !state.token) return;
+    if (document.hidden || !state.token || ui.polling) return;
+    ui.polling = true;
     try {
       const d = await api(`/api/devices/${encodeURIComponent(deviceId)}`);
       if (!d || typeof d !== 'object') return;
@@ -2781,6 +3753,8 @@ function setupAppsPanel() {
     } catch (e) {
       if (e && e.status === 401) return;
       /* silent: the explicit Refresh button reports errors */
+    } finally {
+      ui.polling = false;
     }
   }, 5000);
   state.panelTimers.push(timer);
@@ -2829,6 +3803,8 @@ function setupFilesPanel() {
     seq: 0,
     uploading: null,
     deleting: new Set(),
+    loadingPath: '',
+    keepEntries: false,
     driver: String(deviceId).indexOf('ios:') === 0 ? 'ios' : 'android',
   };
 
@@ -2985,6 +3961,9 @@ function setupFilesPanel() {
 
   async function loadDir(path, showBusy) {
     const seq = ++ui.seq;
+    const samePath = path === (ui.path || '/sdcard');
+    ui.loadingPath = path;
+    ui.keepEntries = samePath && ui.entries.length > 0;
     ui.loading = true;
     ui.error = '';
     if (showBusy) setRefreshBusy(true);
@@ -3067,14 +4046,17 @@ function setupFilesPanel() {
 
   function renderList() {
     if (ui.checking) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(listState(spinner(), 'Checking device…'));
       return;
     }
     if (ui.deviceError) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(errorState('Could not load device', ui.deviceError, () => loadDevice(true)));
       return;
     }
     if (ui.unsupported) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(h('div', { class: 'list-state' },
         h('span', { class: 'list-state-icon' }, icon('folder')),
         h('div', { class: 'list-state-body' },
@@ -3084,16 +4066,19 @@ function setupFilesPanel() {
       ));
       return;
     }
-    if (ui.loading) {
+    if (ui.loading && !(ui.keepEntries && ui.entries.length)) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(listState(spinner(), 'Loading folder…'));
       return;
     }
     if (ui.error) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(errorState('Could not open folder', ui.error, () => loadDir(ui.path, false)));
       return;
     }
     const entries = ui.entries.slice().sort((a, b) => (Number(Boolean(b.is_dir)) - Number(Boolean(a.is_dir))) || String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' }));
     if (!entries.length) {
+      listEl.classList.remove('is-busy');
       listEl.replaceChildren(h('div', { class: 'list-state' },
         h('span', { class: 'list-state-icon' }, icon('folder')),
         h('div', { class: 'list-state-body' },
@@ -3147,6 +4132,7 @@ function setupFilesPanel() {
         )
       );
     }));
+    listEl.classList.toggle('is-busy', ui.loading);
   }
 
   renderHeader();
@@ -3189,7 +4175,7 @@ function setupDevicePanel() {
   stopTimers();
   const root = document.getElementById('app');
   const deviceId = state.panelDeviceId;
-  const ui = { device: null, loading: true, error: '', mirroring: false, disconnecting: false, iosWireless: false, androidWireless: false, lastJson: '', seq: 0 };
+  const ui = { device: null, loading: true, error: '', mirroring: false, disconnecting: false, iosWireless: false, androidWireless: false, lastJson: '', seq: 0, polling: false };
 
   const chipSlot = h('span', { class: 'slot' });
   const refreshBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', onclick: () => load(true) }, icon('refresh'), h('span', null, 'Refresh'));
@@ -3216,9 +4202,13 @@ function setupDevicePanel() {
     render();
     try {
       const session = await api('/api/sessions', { method: 'POST', body: { device_id: deviceId, kind: 'mirror' } });
-      toast(`Started ${session && session.title ? session.title : 'mirror'}`, 'success');
-      if (session && typeof session.url === 'string' && session.url) {
-        openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+      if (session && session.state === 'error') {
+        toast(`Mirror failed: ${session.error || 'viewer failed to start'}`, 'error');
+      } else {
+        toast(`Started ${session && session.title ? session.title : 'mirror'}`, 'success');
+        if (session && typeof session.url === 'string' && session.url) {
+          openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+        }
       }
     } catch (e) {
       if (e && e.status !== 401) toast(`Mirror failed: ${(e && e.message) || 'unknown error'}`, 'error');
@@ -3328,11 +4318,11 @@ function setupDevicePanel() {
         disabled: ui.mirroring || caps.mirror === false || !online,
         title: caps.mirror === false ? 'Mirroring is not supported on this device' : !online ? 'Device is not online' : 'Start a mirror session',
         onclick: mirror,
-      }, ui.mirroring ? spinner() : icon('cast'), h('span', null, ui.mirroring ? 'Starting…' : 'Mirror phone')),
+      }, ui.mirroring ? spinner() : icon('cast'), h('span', null, ui.mirroring ? 'Starting…' : copy('Mirror', 'Mirror phone'))),
       h('button', {
-        type: 'button', class: 'btn btn-yellow', disabled: !online || (caps.apps === false && !isIOS), title: 'Open the App drawer panel',
+        type: 'button', class: 'btn btn-yellow', disabled: !online || caps.apps === false, title: 'Open the App drawer panel',
         onclick: () => openPanel('apps', dev.id || deviceId),
-      }, icon('grid'), h('span', null, 'App drawer')),
+      }, icon('grid'), h('span', null, copy('Apps', 'App drawer'))),
       caps.files === true
         ? h('button', { type: 'button', class: 'btn btn-lime', onclick: () => openPanel('files', dev.id || deviceId) }, icon('folder'), h('span', null, 'Files'))
         : null,
@@ -3371,7 +4361,7 @@ function setupDevicePanel() {
               h('h1', { class: 'panel-hero-title poster-name' }, deviceName(dev)),
               h('span', { class: `sticker state-pill state-${dev.state || 'offline'}` }, h('span', { class: 'dot' }), h('span', null, STATE_LABELS[dev.state] || dev.state || 'Offline'))
             ),
-            h('p', { class: 'panel-hero-sub poster-sub' }, [dev.model, dev.os, dev.driver ? `${dev.driver} driver` : ''].filter(Boolean).join(' · ') || String(dev.id || ''))
+            h('p', { class: 'panel-hero-sub poster-sub' }, [dev.model && dev.model !== dev.name ? dev.model : '', dev.os, isCalmTheme() ? '' : (dev.driver ? `${dev.driver} driver` : '')].filter(Boolean).join(' · ') || String(dev.id || ''))
           )
         ),
         actions
@@ -3442,7 +4432,8 @@ function setupDevicePanel() {
   load(true);
 
   const timer = setInterval(async () => {
-    if (document.hidden || !state.token || ui.mirroring || ui.disconnecting || ui.loading) return;
+    if (document.hidden || !state.token || ui.mirroring || ui.disconnecting || ui.loading || ui.polling) return;
+    ui.polling = true;
     try {
       const d = await api(`/api/devices/${encodeURIComponent(deviceId)}`);
       if (!d || typeof d !== 'object') return;
@@ -3457,6 +4448,8 @@ function setupDevicePanel() {
       if (!e || e.status === 401) return;
       const message = e.message || 'Could not refresh device details.';
       if (ui.error !== message) { ui.error = message; if (state.token) render(); }
+    } finally {
+      ui.polling = false;
     }
   }, 2500);
   state.panelTimers.push(timer);

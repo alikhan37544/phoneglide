@@ -231,6 +231,32 @@ fn tcp_reachable(host: &str, port: u16, timeout: Duration) -> bool {
     false
 }
 
+/// Accept only an HTTP loopback origin (optionally with a port), never
+/// arbitrary hosts, HTTPS paths, or credentials.
+fn validate_loopback_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed.strip_prefix("http://")?;
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return None;
+    }
+    let (host, port_text) = if let Some(stripped) = rest.strip_prefix('[') {
+        let (host, tail) = stripped.split_once(']')?;
+        let port = tail.strip_prefix(':')?;
+        (format!("[{host}]"), port)
+    } else {
+        let (host, port) = rest.rsplit_once(':')?;
+        (host.to_string(), port)
+    };
+    if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+        return None;
+    }
+    let port: u16 = port_text.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(format!("http://{host}:{port}"))
+}
+
 /// Daemon executable names to look for, in order. macOS app bundles use
 /// `phoneglide-daemon` because the bundle's main executable is `PhoneGlide`
 /// and default APFS volumes are case-insensitive; plain `phoneglide` remains
@@ -296,31 +322,37 @@ fn find_daemon_binary() -> Option<PathBuf> {
     }
 
     // 3. Development checkout paths, relative to desktop/ (and to the
-    //    Cargo target directory when launched with `cargo run`).
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut add_dev = |dir: PathBuf| {
-        for name in names {
-            candidates.push(dir.join("bin").join(name));
+    //    Cargo target directory when launched with `cargo run`). Release
+    //    builds never execute binaries from the current working directory.
+    if cfg!(debug_assertions) {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut add_dev = |dir: PathBuf| {
+            for name in names {
+                candidates.push(dir.join("bin").join(name));
+            }
+        };
+        add_dev(manifest_dir.clone());
+        add_dev(manifest_dir.join(".."));
+        add_dev(manifest_dir.join("..").join(".."));
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                add_dev(dir.join("..").join(".."));
+                add_dev(dir.join("..").join("..").join(".."));
+            }
         }
-    };
-    add_dev(manifest_dir.clone());
-    add_dev(manifest_dir.join(".."));
-    add_dev(manifest_dir.join("..").join(".."));
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            add_dev(dir.join("..").join(".."));
-            add_dev(dir.join("..").join("..").join(".."));
+        if let Ok(cwd) = env::current_dir() {
+            add_dev(cwd.join(".."));
+            add_dev(cwd.join("..").join(".."));
+            add_dev(cwd);
+        }
+        if let Some(candidate) = candidates.into_iter().find(|candidate| path_is_file(candidate)) {
+            return Some(candidate);
         }
     }
-    if let Ok(cwd) = env::current_dir() {
-        add_dev(cwd.join(".."));
-        add_dev(cwd.join("..").join(".."));
-        add_dev(cwd);
-    }
-    candidates
-        .into_iter()
-        .find(|candidate| path_is_file(candidate))
+    // Also skip the desktop executable itself on case-insensitive macOS
+    // volumes when looking up the daemon next to the app binary.
+    None
 }
 
 fn spawn_daemon(binary: &Path) -> io::Result<Child> {
@@ -474,13 +506,12 @@ fn bootstrap() -> BootResult {
     let mut daemon_up = false;
     let mut boot_error: Option<String> = None;
 
-    // 1. PHONEGLIDE_URL wins when it is set and reachable.
+    // 1. PHONEGLIDE_URL wins when it is set, loopback-only, and reachable.
     if let Ok(raw) = env::var("PHONEGLIDE_URL") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            if let Some((host, port)) = parse_http_host_port(trimmed) {
+        if let Some(clean) = validate_loopback_base_url(&raw) {
+            if let Some((host, port)) = parse_http_host_port(&clean) {
                 if tcp_reachable(&host, port, Duration::from_millis(700)) {
-                    base_url = trimmed.trim_end_matches('/').to_string();
+                    base_url = clean;
                     daemon_up = true;
                 }
             }
@@ -551,12 +582,52 @@ fn bootstrap() -> BootResult {
     }
 }
 
+fn request_daemon_shutdown(base_url: &str, token: &str) -> bool {
+    let Some((host, port)) = parse_http_host_port(base_url) else {
+        return false;
+    };
+    let Ok(addr) = format!("{host}:{port}").parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let authority = base_url
+        .strip_prefix("http://")
+        .unwrap_or(base_url)
+        .trim_end_matches('/');
+    let req = format!(
+        "POST /api/shutdown HTTP/1.1\r\nHost: {authority}\r\nX-PhoneGlide-Token: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        token.replace(['\r', '\n'], "")
+    );
+    if std::io::Write::write_all(&mut stream, req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    match std::io::Read::read(&mut stream, &mut buf) {
+        Ok(n) if n > 0 => String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"),
+        _ => false,
+    }
+}
+
 fn stop_daemon(state: &AppState) {
     let mut guard = match state.daemon.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     if let Some(mut child) = guard.take() {
+        if !state.token.is_empty() {
+            let _ = request_daemon_shutdown(&state.base_url, &state.token);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -595,14 +666,19 @@ fn create_or_focus_window(
 
 fn build_panel_url(base_url: &str, token: &str, panel: &str, device: Option<&str>) -> String {
     let mut url = format!(
-        "{}/?token={}&panel={}",
+        "{}/?panel={}#token={}",
         base_url.trim_end_matches('/'),
-        pct_encode(token),
-        pct_encode(panel)
+        pct_encode(panel),
+        pct_encode(token)
     );
     if let Some(device) = device {
-        url.push_str("&device=");
-        url.push_str(&pct_encode(device));
+        url = format!(
+            "{}/?panel={}&device={}#token={}",
+            base_url.trim_end_matches('/'),
+            pct_encode(panel),
+            pct_encode(device),
+            pct_encode(token)
+        );
     }
     url
 }
@@ -806,7 +882,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .build()?
     } else {
         let url = format!(
-            "{}/?token={}",
+            "{}/#token={}",
             base_url.trim_end_matches('/'),
             pct_encode(&token)
         );
@@ -910,10 +986,17 @@ mod tests {
         );
         assert_eq!(
             url,
-            "http://127.0.0.1:17665/?token=tok%2Ben&panel=apps&device=android%3A192.168.1.8%3A43965"
+            "http://127.0.0.1:17665/?panel=apps&device=android%3A192.168.1.8%3A43965#token=tok%2Ben"
         );
         let pair_url = build_panel_url("http://127.0.0.1:17665", "abc", "pair", None);
-        assert_eq!(pair_url, "http://127.0.0.1:17665/?token=abc&panel=pair");
+        assert_eq!(pair_url, "http://127.0.0.1:17665/?panel=pair#token=abc");
+        assert_eq!(
+            validate_loopback_base_url("http://127.0.0.1:17665/").as_deref(),
+            Some("http://127.0.0.1:17665")
+        );
+        assert_eq!(validate_loopback_base_url("https://example.com"), None);
+        assert_eq!(validate_loopback_base_url("http://example.com:17665"), None);
+        assert_eq!(validate_loopback_base_url("http://127.0.0.1:17665/path"), None);
     }
 
     #[test]

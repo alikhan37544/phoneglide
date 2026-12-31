@@ -43,13 +43,14 @@ type limitedBuffer struct {
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	const max = 1 << 20
+	original := len(p)
 	if left := max - b.Len(); left > 0 {
 		if len(p) > left {
 			p = p[:left]
 		}
 		_, _ = b.Buffer.Write(p)
 	}
-	return len(p), nil
+	return original, nil
 }
 
 type cachedMeta struct {
@@ -142,7 +143,7 @@ func ParseDevices(output string) []RawDevice {
 				}
 			}
 		}
-		if strings.Contains(raw.Serial, ":") || strings.Contains(raw.Serial, ".") || strings.HasPrefix(raw.Serial, "adb-") {
+		if strings.Contains(raw.Serial, ":") {
 			raw.Transport = model.TransportWiFi
 		} else {
 			raw.Transport = model.TransportUSB
@@ -381,9 +382,17 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 	if len(pkgs) == 0 && err != nil {
 		return nil, err
 	}
+	systemSet := map[string]bool{}
+	if all {
+		if sysOut, sysErr := d.shell(ctx, serial, "pm list packages -s"); sysErr == nil {
+			for _, pkg := range ParsePackages(string(sysOut)) {
+				systemSet[pkg] = true
+			}
+		}
+	}
 	apps := make([]model.App, 0, len(pkgs))
 	for _, pkg := range pkgs {
-		apps = append(apps, model.App{Package: pkg, Label: pkg, System: all})
+		apps = append(apps, model.App{Package: pkg, Label: pkg, System: systemSet[pkg]})
 	}
 	return apps, nil
 }
@@ -501,6 +510,15 @@ func (d *Driver) Pull(ctx context.Context, serial, remote string, w interface{ W
 	if d.ADB == "" {
 		return errors.New("adb is not installed or not on PATH")
 	}
+	// Verify the remote file exists first; `adb exec-out cat` exits 0 and
+	// streams shell error text as file bytes when the path is missing.
+	if out, err := d.shell(ctx, serial, "test -f "+shellQuote(cleaned)); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = "file not found or not readable"
+		}
+		return fmt.Errorf("adb pull: %s", msg)
+	}
 	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "exec-out", "cat", cleaned)
 	cmd.Stdout = w
 	var stderr bytes.Buffer
@@ -535,11 +553,15 @@ func (d *Driver) Push(ctx context.Context, serial string, data io.Reader, dir, n
 	defer os.Remove(tmpName)
 	written, copyErr := io.Copy(tmp, data)
 	if copyErr != nil {
-		tmp.Close()
-		return "", 0, errors.New("cannot stage upload")
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("cannot stage upload: %w", copyErr)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("cannot stage upload: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return "", 0, errors.New("cannot stage upload")
+		return "", 0, fmt.Errorf("cannot stage upload: %w", err)
 	}
 	remote := path.Join(cleanedDir, name)
 	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "push", tmpName, remote)

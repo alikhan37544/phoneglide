@@ -11,12 +11,14 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -90,7 +92,7 @@ func usage() {
 	fmt.Print(`PhoneGlide — One desktop, every phone.
 
 Usage:
-  phoneglide serve [--addr 127.0.0.1:17665] [--open]
+  phoneglide serve [--addr 127.0.0.1:17665] [--allow-remote] [--open]
   phoneglide devices [--json]
   phoneglide doctor
   phoneglide mirror <device-id> [options]
@@ -104,7 +106,7 @@ Usage:
   phoneglide disconnect <device-id>
   phoneglide bt status|scan|pair <mac>|connect <mac> [port]
   phoneglide features [--json]
-  phoneglide features set <name>=on|off> [...]
+  phoneglide features set <name>=on|off [...]
   phoneglide launch <device-id> <package>
   phoneglide refresh
   phoneglide version
@@ -116,9 +118,13 @@ Start the daemon once with: phoneglide serve --open
 
 func cmdServe(args []string) error {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fl.String("addr", "127.0.0.1:17665", "listen address (keep loopback for security)")
+	addr := fl.String("addr", "127.0.0.1:17665", "loopback listen address")
+	allowRemote := fl.Bool("allow-remote", false, "allow binding to a non-loopback address (exposes the plaintext API on the network)")
 	open := fl.Bool("open", false, "open the browser UI")
 	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if err := validateListenAddr(*addr, *allowRemote); err != nil {
 		return err
 	}
 	cfg, err := config.Load()
@@ -127,27 +133,57 @@ func cmdServe(args []string) error {
 	}
 	c := core.New(cfg)
 	srv := server.New(c, cfg.Token, loadWebFS())
-	httpServer := &http.Server{Addr: *addr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
-	url := "http://" + normalizeListen(*addr)
-	uiURL := server.URLWithToken(url, cfg.Token)
-	log.Printf("PhoneGlide %s listening on %s", core.Version, url)
-	log.Printf("Open the UI: %s", uiURL)
+	shutdownCh := make(chan struct{}, 1)
+	srv.SetShutdown(func() {
+		select {
+		case shutdownCh <- struct{}{}:
+		default:
+		}
+	})
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", *addr, err)
+	}
+	tcpAddr, _ := ln.Addr().(*net.TCPAddr)
+	baseURL := "http://" + listenerURLHost(tcpAddr, *addr)
+	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("PhoneGlide %s listening on %s", core.Version, ln.Addr())
+	log.Printf("Open the UI: %s", baseURL)
+	reconnectCtx, reconnectCancel := context.WithCancel(context.Background())
+	defer reconnectCancel()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		c.ReconnectSaved(ctx)
+		run := func() {
+			ctx, cancel := context.WithTimeout(reconnectCtx, 8*time.Second)
+			defer cancel()
+			c.ReconnectSaved(ctx)
+		}
+		run()
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-reconnectCtx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
 	}()
 	if *open {
+		bootstrapURL, err := srv.NewBootstrapURL(baseURL)
+		if err != nil {
+			ln.Close()
+			return err
+		}
 		go func() {
-			time.Sleep(300 * time.Millisecond)
-			if err := openBrowser(uiURL); err != nil {
+			if err := openBrowser(bootstrapURL); err != nil {
 				log.Printf("could not open browser automatically: %v", err)
 			}
 		}()
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -157,27 +193,61 @@ func cmdServe(args []string) error {
 	select {
 	case sig := <-sigCh:
 		log.Printf("shutting down (%s)", sig)
+	case <-shutdownCh:
+		log.Printf("shutting down (desktop request)")
 	case err := <-errCh:
 		if err != nil {
+			reconnectCancel()
 			c.Close()
 			return err
 		}
 	}
+	reconnectCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = httpServer.Shutdown(ctx)
+	if err := httpServer.Shutdown(ctx); err != nil {
+		_ = httpServer.Close()
+	}
 	c.Close()
 	return nil
 }
 
-func normalizeListen(addr string) string {
-	if strings.HasPrefix(addr, ":") {
-		return "127.0.0.1" + addr
+func validateListenAddr(addr string, allowRemote bool) error {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("invalid --addr %q: expected host:port", addr)
 	}
-	if strings.HasPrefix(addr, "0.0.0.0:") {
-		return strings.TrimPrefix(addr, "0.0.0.0")
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("invalid --addr port %q", port)
 	}
-	return addr
+	if allowRemote {
+		return nil
+	}
+	if host == "" {
+		return errors.New("refusing to bind all interfaces; use 127.0.0.1 or pass --allow-remote")
+	}
+	if host == "localhost" {
+		return nil
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("refusing to bind non-loopback address %q; pass --allow-remote to expose the API", host)
+	}
+	return nil
+}
+
+func listenerURLHost(addr *net.TCPAddr, requested string) string {
+	if addr != nil {
+		ip := addr.IP
+		if ip == nil || ip.IsUnspecified() {
+			return net.JoinHostPort("127.0.0.1", strconv.Itoa(addr.Port))
+		}
+		if ip != nil {
+			return net.JoinHostPort(ip.String(), strconv.Itoa(addr.Port))
+		}
+	}
+	return requested
 }
 
 func loadWebFS() fs.FS {
@@ -217,7 +287,11 @@ func openBrowser(url string) error {
 	default:
 		cmd = exec.Command("xdg-open", url)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // ---- CLI HTTP client ----
@@ -327,17 +401,20 @@ func cmdDoctor(args []string) error {
 		}
 		fmt.Printf("  %-18s %-8s %s\n", name, status, hint)
 	}
-	check("adb", t.ADB, "needed for Android (Android platform-tools)")
-	check("scrcpy", t.Scrcpy, "needed for Android mirroring/app windows (scrcpy 5.x)")
+	check("adb", t.ADB, "required for Android (Android platform-tools)")
+	check("scrcpy", t.Scrcpy, "required for Android mirroring/app windows (scrcpy 5.x)")
 	if t.ScrcpyVersion != "" {
 		fmt.Printf("    %s\n", t.ScrcpyVersion)
 	}
 	check("usbmuxd stack", t.Usbmuxd, "usbmuxd/libimobiledevice or pymobiledevice3, needed for iOS discovery")
 	check("idevice_id", t.DeviceID, "iOS discovery via libimobiledevice")
+	check("ideviceinfo", t.DeviceInfo, "iOS device metadata via libimobiledevice")
 	check("pymobiledevice3", t.PyMobile, "iOS 27+ CoreDevice mirroring")
 	check("uxplay", t.UxPlay, "optional AirPlay fallback for older iPhones")
 	check("bluetoothctl", t.BluetoothCtl, "optional Linux Bluetooth bootstrap")
 	check("nmcli", t.NMCLI, "optional Linux Bluetooth PAN/hotspot helper")
+	check("qrencode", t.QREncode, "optional QR code rendering")
+	check("ifuse", t.IFuse, "optional legacy iOS filesystem helper")
 	if runtime.GOOS == "linux" {
 		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 			fmt.Println("  display            missing  native mirror windows need a graphical session")
@@ -349,6 +426,16 @@ func cmdDoctor(args []string) error {
 	fmt.Println("  1. phoneglide serve --open")
 	fmt.Println("  2. Plug in an Android phone with USB debugging enabled, or use Pair wireless in the UI.")
 	fmt.Println("  3. For iOS 27+: trust the phone, enable Developer Mode, then run: pymobiledevice3 mounter auto-mount")
+	var missing []string
+	if !t.ADB {
+		missing = append(missing, "adb")
+	}
+	if !t.Scrcpy {
+		missing = append(missing, "scrcpy")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required Android host tools: %s (install them, or override with PHONEGLIDE_ADB / PHONEGLIDE_SCRCPY)", strings.Join(missing, ", "))
+	}
 	return nil
 }
 
@@ -564,7 +651,7 @@ func cmdFeatures(args []string) error {
 			}
 		}
 		if len(updates) == 0 {
-			return errors.New("usage: phoneglide features set <name>=on|off> [...]")
+			return errors.New("usage: phoneglide features set <name>=on|off [...]")
 		}
 		var out any
 		if err := apiDo("PATCH", "/api/settings", map[string]any{"features": updates}, &out); err != nil {

@@ -6,16 +6,60 @@ PhoneGlide is a local-first desktop companion for Android and iOS. It mirrors ph
 
 No cloud account is required. The daemon listens only on localhost and authenticates its local API with a per-user token.
 
-**Version 1.0.0** — first stable release. Android is the primary working path. iPhone mirroring targets iOS 27+ through Apple's CoreDevice developer services; older iPhones can use the optional passive AirPlay fallback.
+**Version 1.1.0** — security, reliability, and reconnect update. Android is the primary working path. iPhone mirroring targets iOS 27+ through Apple's CoreDevice developer services; older iPhones can use the optional passive AirPlay fallback when UxPlay is installed.
 
 **New here?** Download the installer for your OS from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases) and follow the [Install & Connection Guide](docs/INSTALL.md) for Linux, Windows, macOS, Android, and iPhone setup.
+
+## Screenshots
+
+### Themes — Light, Dark, Aurora, Ember, and Sticker Book
+
+| Light | Dark |
+| --- | --- |
+| ![PhoneGlide Light theme](docs/screenshots/theme-light.png) | ![PhoneGlide Dark theme](docs/screenshots/theme-dark.png) |
+
+| Aurora | Ember |
+| --- | --- |
+| ![PhoneGlide Aurora theme](docs/screenshots/theme-aurora.png) | ![PhoneGlide Ember theme](docs/screenshots/theme-ember.png) |
+
+**Sticker Book** — the optional loud poster/sticker skin:
+
+![PhoneGlide Sticker Book theme](docs/screenshots/theme-sticker.png)
+
+### Command palette (`Ctrl/⌘ K`)
+
+Jump to any device, mirror or open a panel, pair a phone, refresh, or switch themes without leaving the keyboard.
+
+![PhoneGlide command palette](docs/screenshots/command-palette.png)
+
+### Apps, files, and device details
+
+| Apps | Files |
+| --- | --- |
+| ![PhoneGlide Apps panel](docs/screenshots/apps-panel.png) | ![PhoneGlide Files panel](docs/screenshots/files-panel.png) |
+
+![PhoneGlide Device details](docs/screenshots/device-details.png)
+
+### iPhone mirror viewer
+
+A focused mirror stage with Fit, zoom, 1:1 native pixels, Rotate, Home, Fullscreen, and mirror-quality controls.
+
+![PhoneGlide iPhone mirror viewer](docs/screenshots/iphone-viewer.png)
+
+### Features & settings
+
+Every capability is a toggle — mirroring, control, multi-window, files, audio, wireless, Bluetooth, and iPhone decode options.
+
+![PhoneGlide Features modal](docs/screenshots/features-modal.png)
+
+*Screenshots use sample device data.*
 
 ## Features
 
 - **Native multi-window Android** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`). iPhone mirror, app drawer, files, and device details open inside the main PhoneGlide window (no extra popups).
 - **Any Android phone** — USB or wireless ADB; no vendor account or vendor protocol.
 - **iOS 27+ mirroring and control** — via Apple CoreDevice (Developer Mode + Developer Disk Image required). Default **Native decode** uses `pymobiledevice3 serve-vnc` + PhoneGlide's built-in viewer (server-side HEVC via libav/VideoToolbox), so it works in every browser on Linux, Windows, and macOS. Optional **Browser HEVC (WebCodecs)** uses `pymobiledevice3 serve-web`. Pick the decoder in **Features → iPhone mirror decoder**.
-- **Adaptive mirror streaming** — iPhone viewer and Android scrcpy use the same quality profiles: **Adaptive** (fills the viewer at crisp resolution and adapts JPEG quality to the link), **High FPS**, **Balanced**, **Sharp**, and **Data saver** (640 px/10 fps for slow links). Pick it above the Android Mirror button, in the iPhone viewer toolbar, or in **Features → Mirror quality**.
+- **Adaptive mirror streaming** — shared quality profile names for iPhone and Android: **Adaptive** (auto), **High FPS**, **Balanced**, **Sharp**, and **Data saver**. iPhone streams adapt JPEG quality live; Android scrcpy windows restart with the new size/bitrate/FPS limits when you change quality, so active windows update too. Pick it above the Android Mirror button, in the iPhone viewer toolbar, or in **Features → Mirror quality**.
 - **iPhone viewer controls** — Fit (scales up to fill the window, including HiDPI), zoom −/+ (up to 400%), 1:1 native pixels (scrollable), manual Rotate 90° (auto-rotation resumes after a full cycle), Home, and Fullscreen. Rotated input maps correctly on Linux, Windows, and macOS.
 - **Cross-platform host** — the Go daemon and browser UI run on Linux, Windows, and macOS. `scrcpy`, `adb`, and the iOS tools are external runtime dependencies.
 - **Connections**
@@ -24,18 +68,22 @@ No cloud account is required. The daemon listens only on localhost and authentic
   - One-tap wired → wireless: **Switch to Wi-Fi** for USB Android (`adb tcpip 5555` + connect) and **Enable iPhone Wi-Fi** for USB iPhone (Wi-Fi connections + promptless RemotePairing over USB)
   - Hotspot/tethering suggestions in Add device (Android hotspot, USB tether, iPhone hotspot, Windows mobile hotspot)
   - Bluetooth-assisted bootstrap for the phone's Bluetooth hotspot/tethering (Linux/BlueZ + NetworkManager)
-- **Device tools** — app drawer, launch app in its own window, file browser and transfer, screenshots. Clipboard sync and notification mirroring are roadmap items (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+- **Device tools** — app drawer, launch app in its own window, file browser and transfer, screenshots, and iOS 27+ CoreDevice clipboard API. Android clipboard sync and notification mirroring remain roadmap items (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 - **Local UI** — panels and the iPhone viewer open in-app without popups; Android mirror/app windows are native scrcpy windows.
 - **CLI and HTTP API** — scriptable from the terminal.
 
 ## Themes
 
-Pick a theme under **Appearance** in the sidebar; the choice is remembered per browser.
+Pick a theme under **Appearance** in the sidebar; the choice is remembered per browser. The next-generation **Precision Instrument** interface (V2) is used by the default calm themes.
 
-- **Light (default)** — calm, Apple-inspired neutral surfaces, one accent, bundled Inter font.
-- **Dark** — matching dark appearance.
+- **Light (default)** — Alabaster surfaces, ink primary actions, and Volt accent marks with Space Grotesk + Inter.
+- **Dark** — Obsidian surfaces with Volt glow, the same instrument layout and motion.
 - **Auto** — follows the operating system's light/dark appearance.
+- **Aurora** — prismatic ribbon ambient light, glass panels, an orbiting device ring, aurora gradient actions, and cool cyan/violet motion.
+- **Ember** — warm forge surfaces, drifting embers, a glowing ember core, molten gradient actions, and tactile warm motion.
 - **Sticker Book** — the loud, colorful poster/sticker theme with Fredoka and Space Grotesk.
+
+V2 adds a live device stage with screenshot preview, a responsive commands palette (**Ctrl/⌘ K**), a redesigned iPhone viewer, collapsible diagnostics, radial theme transitions, pointer-following depth, slot-level incremental updates, motion gated to first load/device switch, reduced-motion/reduced-transparency/forced-colors fallbacks, and keeps every action, panel and shortcut available on every platform.
 
 ## Feature toggles
 
@@ -53,9 +101,9 @@ Features: `mirror`, `control`, `multi_window`, `virtual_display`, `apps`, `files
 
 Grab the package for your computer from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases):
 
-- **Linux:** `PhoneGlide-1.0.0-linux-amd64.deb` (Ubuntu 24.04+/Debian 13+) or the portable `.tar.gz` with `./install.sh`.
-- **Windows:** `PhoneGlide-1.0.0-windows-amd64-setup.exe` (per-user, no admin) or the portable `.zip`.
-- **macOS 11+:** `PhoneGlide-1.0.0-macos-universal.dmg` (Apple Silicon + Intel) or `.zip`.
+- **Linux:** `PhoneGlide-1.1.0-linux-amd64.deb` (Ubuntu 24.04+/Debian 13+) or the portable `.tar.gz` with `./install.sh`.
+- **Windows:** `PhoneGlide-1.1.0-windows-amd64-setup.exe` (per-user, no admin) or the portable `.zip`.
+- **macOS 11+:** `PhoneGlide-1.1.0-macos-universal.dmg` (Apple Silicon + Intel) or `.zip`.
 
 Then install the host tools for your phones (`adb` + `scrcpy` 5.x for Android; `pymobiledevice3` and `usbmuxd`/`libimobiledevice` for iPhone). The complete walkthrough — install, wired and wireless Android, wired and wireless iPhone, hotspots, troubleshooting — is in **[docs/INSTALL.md](docs/INSTALL.md)**.
 
@@ -67,7 +115,7 @@ make build
 ./bin/phoneglide serve --open
 ```
 
-Then open <http://127.0.0.1:17665>. The tokenized URL opens automatically from `--open`.
+Then open <http://127.0.0.1:17665> and paste the token from `~/.config/phoneglide/token`, or run with `--open` to launch the authenticated UI automatically using a one-time bootstrap link.
 
 CLI examples:
 
@@ -95,7 +143,7 @@ Virtual displays/app windows need Android 10+; audio forwarding needs Android 11
 
 ## iOS setup
 
-- Discovery, device info, and basic files use `usbmuxd`/libimobiledevice (`idevice_id`, `ideviceinfo`, `idevicebackup2`, `ifuse`).
+- Discovery, device info, and wireless RemotePairing source use `usbmuxd`/libimobiledevice and `pymobiledevice3` (`idevice_id`, `ideviceinfo`, optional `ifuse` for host-side tools). File browsing in PhoneGlide is currently Android-only; iOS file transfer remains roadmap work.
 - Mirroring + control on **iOS 27+** requires:
   - `pymobiledevice3` installed on the host
   - Developer Mode enabled on the phone

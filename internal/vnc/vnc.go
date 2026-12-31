@@ -18,10 +18,11 @@ type Client struct {
 	conn net.Conn
 	wmu  sync.Mutex
 
-	smu    sync.RWMutex
-	width  int
-	height int
-	fb     []byte // RGBA, owned by the ReadFrame goroutine
+	smu     sync.RWMutex
+	width   int
+	height  int
+	fb      []byte // RGBA, owned by the ReadFrame goroutine
+	scratch []byte // reusable Raw rectangle buffer, ReadFrame goroutine only
 }
 
 func Dial(ctx context.Context, addr string) (*Client, error) {
@@ -41,6 +42,7 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 func (c *Client) write(p []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, err := c.conn.Write(p)
 	return err
 }
@@ -234,6 +236,7 @@ func (c *Client) blit(x, y, w, h int, src []byte) {
 // ReadFrame blocks until the next framebuffer update has been applied. The
 // returned slice is owned by the client and remains valid until the next call.
 func (c *Client) ReadFrame() (width, height int, rgba []byte, err error) {
+	_ = c.conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	for {
 		var kind [1]byte
 		if _, err := io.ReadFull(c.conn, kind[:]); err != nil {
@@ -262,11 +265,15 @@ func (c *Client) ReadFrame() (width, height int, rgba []byte, err error) {
 					if size < 0 || size > 64*1024*1024 {
 						return 0, 0, nil, fmt.Errorf("invalid VNC rectangle %dx%d", w, h)
 					}
-					buf := make([]byte, size)
-					if _, err := io.ReadFull(c.conn, buf); err != nil {
+					if cap(c.scratch) < size {
+						c.scratch = make([]byte, size)
+					} else {
+						c.scratch = c.scratch[:size]
+					}
+					if _, err := io.ReadFull(c.conn, c.scratch); err != nil {
 						return 0, 0, nil, err
 					}
-					c.blit(x, y, w, h, buf)
+					c.blit(x, y, w, h, c.scratch)
 				case -223: // DesktopSize
 					c.resize(w, h)
 				default:

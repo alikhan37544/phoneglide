@@ -10,10 +10,6 @@
     ]
   },
   "permissions": [
-    "core:default",
-    "allow-open-panel",
-    "allow-open-viewer",
-    "allow-daemon-info",
-    "allow-quit-app"
+    "allow-open-viewer"
   ]
 }

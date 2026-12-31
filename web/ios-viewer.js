@@ -8,23 +8,29 @@
   'use strict';
 
   const params = new URLSearchParams(location.search);
+  const hashParams = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
   const sessionId = params.get('session') || '';
-  const token = params.get('token') || '';
-  if (params.has('token')) {
+  let token = params.get('token') || hashParams.get('token') || '';
+  if (params.has('token') || hashParams.has('token')) {
+    if (token) { try { sessionStorage.setItem('pg_token', token); } catch (_) { /* ignore */ } }
     params.delete('token');
     const qs = params.toString();
-    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : ''));
+  } else {
+    try { token = sessionStorage.getItem('pg_token') || ''; } catch (_) { token = ''; }
   }
 
   const canvas = document.getElementById('screen');
   const ctx = canvas.getContext('2d', { alpha: false });
   const stage = document.getElementById('stage');
+  const frameEl = document.getElementById('frame');
   const overlay = document.getElementById('overlay');
   const overlaySpinner = document.getElementById('overlay-spinner');
   const overlayTitle = document.getElementById('overlay-title');
   const overlayText = document.getElementById('overlay-text');
   const statusEl = document.getElementById('status');
   const statusText = document.getElementById('status-text');
+  const statusLive = document.getElementById('status-live');
   const deviceSub = document.getElementById('device-sub');
   const homeBtn = document.getElementById('home-btn');
   const fullscreenBtn = document.getElementById('fullscreen-btn');
@@ -43,9 +49,13 @@
     sharp: 'Sharp',
     data_saver: 'Data saver',
   };
-  const STAGE_PADDING = 36; // 18px on each side
 
   let ws = null;
+  let reconnectTimer = null;
+  let openedAt = 0;
+  let resizeRaf = 0;
+  let pointerRaf = 0;
+  let pendingPointer = null;
   let attempts = 0;
   let closedByUser = false;
   let decoding = false;
@@ -95,8 +105,10 @@
   }
 
   function setStatus(state, text) {
+    const changed = statusEl.dataset.state !== state;
     statusEl.dataset.state = state;
-    statusText.textContent = text;
+    if (statusText.textContent !== text) statusText.textContent = text;
+    if (changed && statusLive) statusLive.textContent = `${state === 'connected' ? 'Connected' : text}`;
   }
 
   function showOverlay(title, text, spinner) {
@@ -104,10 +116,12 @@
     overlayText.textContent = text || '';
     overlaySpinner.style.display = spinner ? '' : 'none';
     overlay.classList.add('show');
+    overlay.setAttribute('aria-hidden', 'false');
   }
 
   function hideOverlay() {
     overlay.classList.remove('show');
+    overlay.setAttribute('aria-hidden', 'true');
   }
 
   function formatRate(value) {
@@ -126,13 +140,16 @@
     if (parts.length) setStatus('connected', parts.join(' · '));
   }
 
+  function applyStreamInfo(info) {
+    if (!info) return;
+    const dims = info.width && info.height ? `${info.width}×${info.height}` : '';
+    const cap = info.fps_cap ? ` · ${info.fps_cap} fps cap` : '';
+    const label = PROFILE_LABELS[info.profile] || 'Adaptive';
+    deviceSub.textContent = [dims, 'native'].filter(Boolean).join(' · ') + cap;
+    deviceSub.title = `${label} · native ${nativeW}×${nativeH} · encoded ${info.width}×${info.height} · JPEG quality ${info.quality}`;
+  }
   function paintStreamInfo() {
-    if (!streamInfo) return;
-    const label = PROFILE_LABELS[streamInfo.profile] || 'Adaptive';
-    const dims = streamInfo.width && streamInfo.height ? `${streamInfo.width}×${streamInfo.height}` : '';
-    const cap = streamInfo.fps_cap ? ` · ${streamInfo.fps_cap} fps cap` : '';
-    deviceSub.textContent = [label, dims].filter(Boolean).join(' · ') + cap;
-    deviceSub.title = `Native ${nativeW}×${nativeH} · encoded ${streamInfo.width}×${streamInfo.height} · JPEG quality ${streamInfo.quality}`;
+    applyStreamInfo(streamInfo);
   }
 
   function wsURL() {
@@ -145,10 +162,21 @@
     try { ws.send(JSON.stringify(obj)); } catch (_) { /* ignore */ }
   }
 
+  function stageAvail() {
+    const cs = getComputedStyle(stage);
+    const fs = getComputedStyle(frameEl);
+    const px = v => parseFloat(v) || 0;
+    const padX = px(cs.paddingLeft) + px(cs.paddingRight) + px(fs.paddingLeft) + px(fs.paddingRight) + px(fs.borderLeftWidth) + px(fs.borderRightWidth);
+    const padY = px(cs.paddingTop) + px(cs.paddingBottom) + px(fs.paddingTop) + px(fs.paddingBottom) + px(fs.borderTopWidth) + px(fs.borderBottomWidth);
+    return {
+      availW: Math.max(120, stage.clientWidth - padX),
+      availH: Math.max(120, stage.clientHeight - padY),
+    };
+  }
+
   function computeLayout() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const availW = Math.max(120, stage.clientWidth - STAGE_PADDING);
-    const availH = Math.max(120, stage.clientHeight - STAGE_PADDING);
+    const { availW, availH } = stageAvail();
     const rn = rotatedNative();
     const fitScale = Math.min(availW / Math.max(1, rn.w), availH / Math.max(1, rn.h));
     const nativeMax = Math.max(nativeW, nativeH);
@@ -169,11 +197,13 @@
     return { cssW, cssH, requestMax, forceMax: 0, dpr };
   }
 
-  function updateZoomChrome() {
+  function updateZoomChrome(layoutOpt) {
     zoomLabel.textContent = viewMode === 'fit' ? 'Fit' : viewMode === 'native' ? '1:1' : `${Math.round(zoom * 100)}%`;
     fitBtn.classList.toggle('active', viewMode === 'fit');
     nativeBtn.classList.toggle('active', viewMode === 'native');
-    const layout = computeLayout();
+    fitBtn.setAttribute('aria-pressed', viewMode === 'fit' ? 'true' : 'false');
+    nativeBtn.setAttribute('aria-pressed', viewMode === 'native' ? 'true' : 'false');
+    const layout = layoutOpt || computeLayout();
     zoomLabel.title = `Displayed ${Math.round(layout.cssW)}×${Math.round(layout.cssH)} CSS px · native ${nativeW}×${nativeH}`;
   }
 
@@ -200,9 +230,11 @@
   function layoutCanvas(redraw) {
     if (redraw && currentBitmap) drawCurrent();
     const layout = computeLayout();
-    canvas.style.width = `${layout.cssW}px`;
-    canvas.style.height = `${layout.cssH}px`;
-    updateZoomChrome();
+    const w = `${layout.cssW}px`;
+    const h = `${layout.cssH}px`;
+    if (canvas.style.width !== w) canvas.style.width = w;
+    if (canvas.style.height !== h) canvas.style.height = h;
+    updateZoomChrome(layout);
     scheduleConfig();
   }
 
@@ -212,23 +244,34 @@
       showOverlay('Cannot open viewer', 'The viewer URL is missing its session or access token.', false);
       return;
     }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) {
+      const old = ws;
+      ws = null;
+      try { old.close(); } catch (_) { /* ignore */ }
+    }
     setStatus('connecting', 'Connecting…');
     showOverlay('Connecting to iPhone…', 'Starting the server-side video decoder and mirror stream.', true);
+    let socket;
     try {
-      ws = new WebSocket(wsURL());
+      socket = new WebSocket(wsURL());
     } catch (e) {
       scheduleReconnect();
       return;
     }
-    ws.binaryType = 'blob';
+    ws = socket;
+    socket.binaryType = 'blob';
 
-    ws.onopen = () => {
-      attempts = 0;
+    socket.onopen = () => {
+      if (ws !== socket) return;
+      openedAt = performance.now();
       setStatus('connecting', 'Waiting for video…');
       lastConfigJSON = '';
       sendConfigNow();
     };
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
+      if (document.hidden) return;
       if (typeof event.data === 'string') {
         try {
           const msg = JSON.parse(event.data);
@@ -262,15 +305,18 @@
       pendingBlob = event.data;
       if (!decoding) pumpFrames();
     };
-    ws.onerror = () => { /* onclose handles state */ };
-    ws.onclose = () => {
+    socket.onerror = () => { /* onclose handles state */ };
+    socket.onclose = () => {
+      if (ws !== socket) return;
       ws = null;
       if (closedByUser) return;
+      if (openedAt && performance.now() - openedAt > 2500) attempts = 0;
       scheduleReconnect();
     };
   }
 
   function scheduleReconnect() {
+    if (reconnectTimer || closedByUser) return;
     attempts += 1;
     if (attempts > 8) {
       setStatus('error', 'Disconnected');
@@ -279,7 +325,7 @@
     }
     setStatus('connecting', 'Reconnecting…');
     showOverlay('Reconnecting…', `Attempt ${attempts} of 8`, true);
-    setTimeout(connect, 1200);
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; if (!document.hidden) connect(); }, Math.min(6000, 900 + attempts * 400));
   }
 
   // Draw the current decoded bitmap into the canvas using the active rotation.
@@ -317,7 +363,7 @@
 
   async function pumpFrames() {
     decoding = true;
-    while (pendingBlob) {
+    while (pendingBlob && !document.hidden) {
       const blob = pendingBlob;
       pendingBlob = null;
       try {
@@ -363,9 +409,9 @@
   }
 
   async function pollOrientation() {
-    if (!deviceId || !token) return;
+    if (!deviceId || !token || document.hidden) return;
     try {
-      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/orientation?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/orientation`, { cache: 'no-store', headers: { 'X-PhoneGlide-Token': token } });
       if (!res.ok) return;
       const data = await res.json();
       const next = normRot(Number(data && data.rotation) || 0);
@@ -384,7 +430,7 @@
 
   async function startOrientation() {
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store', headers: { 'X-PhoneGlide-Token': token } });
       if (res.ok) {
         const sess = await res.json();
         deviceId = (sess && sess.device_id) || '';
@@ -398,25 +444,34 @@
   async function loadQualitySetting() {
     if (!qualitySelect) return;
     try {
-      const res = await fetch(`/api/settings?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
+      const res = await fetch('/api/settings', { cache: 'no-store', headers: { 'X-PhoneGlide-Token': token } });
       if (!res.ok) return;
       const settings = await res.json();
       const value = settings && settings.mirror_quality;
       if (value && PROFILE_LABELS[value]) {
         qualitySelect.value = value;
+        qualitySelect.dataset.saved = value;
         sendConfigNow();
       }
     } catch (_) { /* default to auto */ }
   }
 
   async function saveQualitySetting(value) {
+    const previous = qualitySelect ? qualitySelect.dataset.saved || 'auto' : 'auto';
     try {
-      await fetch(`/api/settings?token=${encodeURIComponent(token)}`, {
+      const res = await fetch('/api/settings', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-PhoneGlide-Token': token },
         body: JSON.stringify({ mirror_quality: value }),
       });
-    } catch (_) { /* session still applies the profile */ }
+      if (!res.ok) throw new Error('settings rejected');
+      if (qualitySelect) qualitySelect.dataset.saved = value;
+    } catch (_) {
+      if (qualitySelect) {
+        qualitySelect.value = previous;
+        sendConfigNow();
+      }
+    }
   }
 
   if (qualitySelect) {
@@ -424,7 +479,6 @@
       const value = qualitySelect.value || 'auto';
       sendConfigNow();
       saveQualitySetting(value);
-      try { qualitySelect.blur(); } catch (_) { /* ignore */ }
     });
   }
 
@@ -437,8 +491,7 @@
   function zoomStep(direction) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rn = rotatedNative();
-    const availW = Math.max(120, stage.clientWidth - STAGE_PADDING);
-    const availH = Math.max(120, stage.clientHeight - STAGE_PADDING);
+    const { availW, availH } = stageAvail();
     const fitScale = Math.min(availW / Math.max(1, rn.w), availH / Math.max(1, rn.h));
     let currentZoom = 1;
     if (viewMode === 'zoom') {
@@ -453,10 +506,10 @@
     layoutCanvas(true);
   }
 
-  fitBtn.addEventListener('click', () => setViewMode('fit'));
-  nativeBtn.addEventListener('click', () => setViewMode('native'));
-  zoomInBtn.addEventListener('click', () => zoomStep(1));
-  zoomOutBtn.addEventListener('click', () => zoomStep(-1));
+  fitBtn.addEventListener('click', () => { setViewMode('fit'); try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ } });
+  nativeBtn.addEventListener('click', () => { setViewMode('native'); try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ } });
+  zoomInBtn.addEventListener('click', () => { zoomStep(1); try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ } });
+  zoomOutBtn.addEventListener('click', () => { zoomStep(-1); try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ } });
   rotateBtn.addEventListener('click', () => {
     const base = autoBaseRotation();
     const next = normRot(rotation + 90);
@@ -465,6 +518,7 @@
     rotation = next;
     if (currentBitmap) drawCurrent();
     layoutCanvas(false);
+    try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
   });
 
   function buttonMask(event) {
@@ -487,11 +541,21 @@
     const p = normalizedPointer(event);
     send({ type: 'pointer', x: p.x, y: p.y, buttons: lastButtons });
   });
-  canvas.addEventListener('pointermove', (event) => {
-    if (!pointerDown) return;
+  function sendPointer(event) {
     const p = normalizedPointer(event);
     const buttons = lastButtons || buttonMask(event);
     send({ type: 'pointer', x: p.x, y: p.y, buttons });
+  }
+  canvas.addEventListener('pointermove', (event) => {
+    if (!pointerDown) return;
+    pendingPointer = event;
+    if (pointerRaf) return;
+    pointerRaf = requestAnimationFrame(() => {
+      pointerRaf = 0;
+      const latest = pendingPointer;
+      pendingPointer = null;
+      if (latest && pointerDown) sendPointer(latest);
+    });
   });
   function releasePointer(event) {
     if (!pointerDown) return;
@@ -530,45 +594,90 @@
 
   function shouldSendKey(event) {
     if (event.key === 'F11' || event.key === 'F12' || event.key === 'F5') return false;
-    if ((event.metaKey || event.ctrlKey) && ['q', 'w', 'r', 't', 'n', 'l'].includes(String(event.key).toLowerCase())) return false;
+    if ((event.metaKey || event.ctrlKey) && ['q', 'w', 'r', 't', 'n', 'l', 'f', 'p', 's', 'a', 'c', 'v', 'x', 'z', 'y'].includes(String(event.key).toLowerCase())) return false;
     return true;
   }
 
+  function ignoreKeyTarget(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || target.isContentEditable;
+  }
+
   window.addEventListener('keydown', (event) => {
-    if (!shouldSendKey(event)) return;
-    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
+    if (event.key === 'Escape' && window.parent !== window) {
+      event.preventDefault();
+      event.stopPropagation();
+      try { window.parent.postMessage({ type: 'pg-close-overlay' }, location.origin); } catch (_) { /* ignore */ }
+      return;
+    }
+    if (!shouldSendKey(event) || event.key === 'Tab') return;
+    if (ignoreKeyTarget(event.target)) return;
     const keysym = keysymFor(event);
     if (!keysym) return;
     event.preventDefault();
     send({ type: 'key', keysym, down: true });
   }, { capture: true });
   window.addEventListener('keyup', (event) => {
-    if (!shouldSendKey(event)) return;
-    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
+    if (!shouldSendKey(event) || event.key === 'Tab') return;
+    if (ignoreKeyTarget(event.target)) return;
     const keysym = keysymFor(event);
     if (!keysym) return;
     event.preventDefault();
     send({ type: 'key', keysym, down: false });
   }, { capture: true });
 
-  homeBtn.addEventListener('click', () => { send({ type: 'home' }); canvas.focus(); });
+  homeBtn.addEventListener('click', () => { send({ type: 'home' }); try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ } });
   fullscreenBtn.addEventListener('click', () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else document.documentElement.requestFullscreen().catch(() => {});
+    try { canvas.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
   });
 
   window.addEventListener('resize', () => {
-    layoutCanvas(false);
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; layoutCanvas(false); });
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !ws) {
-      attempts = 0;
-      connect();
+    if (document.hidden) {
+      pendingBlob = null;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      /* Close the socket while hidden so the daemon stops decoding/encoding frames. */
+      if (ws) {
+        const old = ws;
+        ws = null;
+        try { old.close(); } catch (_) { /* ignore */ }
+      }
+      return;
     }
+    if (!ws && !reconnectTimer) connect();
+    pollOrientation();
+    if (ws && ws.readyState === WebSocket.OPEN) { lastConfigJSON = ''; sendConfigNow(); }
   });
 
+  function applyThemePref(pref) {
+    let resolved = pref || 'apple';
+    if (resolved === 'auto') resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'midnight' : 'apple';
+    if (['apple', 'midnight', 'aurora', 'ember', 'playful'].indexOf(resolved) === -1) resolved = 'apple';
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themePref = pref || 'apple';
+    const colors = { apple: '#f5f5f2', midnight: '#08090b', aurora: '#060814', ember: '#100807', playful: '#ffd23f' };
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', colors[resolved] || '#f5f5f2');
+  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'pg_theme') applyThemePref(event.newValue || 'apple');
+  });
+  try {
+    const schemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const onScheme = () => { try { if ((localStorage.getItem('pg_theme') || 'apple') === 'auto') applyThemePref('auto'); } catch (_) { /* ignore */ } };
+    if (schemeQuery.addEventListener) schemeQuery.addEventListener('change', onScheme);
+    else if (schemeQuery.addListener) schemeQuery.addListener(onScheme);
+  } catch (_) { /* ignore */ }
+
   statsTimer = setInterval(() => {
+    if (document.hidden) return;
     const now = performance.now();
     const seconds = Math.max(0.25, (now - bwWindowStart) / 1000);
     const measured = Math.round((bytesInWindow * 8) / seconds / 1000);
@@ -585,6 +694,9 @@
 
   window.addEventListener('beforeunload', () => {
     closedByUser = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    if (pointerRaf) cancelAnimationFrame(pointerRaf);
     if (orientationTimer) clearInterval(orientationTimer);
     if (statsTimer) clearInterval(statsTimer);
     if (configTimer) clearTimeout(configTimer);

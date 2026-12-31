@@ -43,6 +43,8 @@ type Capabilities struct {
 	Wireless       bool     `json:"wireless"`
 	Bluetooth      bool     `json:"bluetooth"`
 	Screenshot     bool     `json:"screenshot"`
+	AirPlay        bool     `json:"airplay,omitempty"`
+	CoreDevice     bool     `json:"coredevice,omitempty"`
 	Notes          []string `json:"notes,omitempty"`
 }
 
@@ -150,10 +152,11 @@ type Tools struct {
 }
 
 type State struct {
-	Devices   []Device  `json:"devices"`
-	Sessions  []Session `json:"sessions"`
-	Platform  string    `json:"platform"`
-	Version   string    `json:"version"`
-	Tools     Tools     `json:"tools"`
-	Discovery Discovery `json:"discovery"`
+	Devices        []Device  `json:"devices"`
+	Sessions       []Session `json:"sessions"`
+	Platform       string    `json:"platform"`
+	Version        string    `json:"version"`
+	Tools          Tools     `json:"tools"`
+	Discovery      Discovery `json:"discovery"`
+	SavedEndpoints []string  `json:"saved_endpoints,omitempty"`
 }

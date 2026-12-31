@@ -78,7 +78,7 @@ func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[
 	if existing, derr := c.android.Discover(ctx); derr == nil {
 		for _, d := range existing {
 			if d.Serial == addr || d.Address == addr {
-				_ = c.saved.Add(addr)
+				_ = c.addSaved(addr)
 				c.Devices(ctx, true)
 				return map[string]any{
 					"ok": true, "message": fmt.Sprintf("%s is already connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
@@ -113,7 +113,7 @@ func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[
 		}
 		return nil, fmt.Errorf("adbd is now listening on %s (%s), but PhoneGlide could not connect: %s", addr, msg, hint)
 	}
-	_ = c.saved.Add(addr)
+	_ = c.addSaved(addr)
 	c.Devices(ctx, true)
 	return map[string]any{
 		"ok": true, "message": fmt.Sprintf("%s is now connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
@@ -154,9 +154,9 @@ func (c *Core) EnableIOSWireless(ctx context.Context, deviceID string) (map[stri
 	// duplicate while the cable is still plugged in.
 	foundWireless := false
 	for attempt := 0; attempt < 5; attempt++ {
-		infos := c.ios.WirelessInfos(ctx)
+		infos := c.ios.WirelessInfosFresh(ctx)
 		for _, info := range infos {
-			if strings.EqualFold(info.Name, dev.Name) {
+			if strings.EqualFold(info.Name, dev.Name) || info.UDID == dev.Serial {
 				foundWireless = true
 				break
 			}
@@ -219,7 +219,7 @@ func (c *Core) BluetoothConnect(ctx context.Context, address string, port int) (
 	if connErr != nil {
 		return adbAddr, msg, fmt.Errorf("Bluetooth network is up at %s (%s), but ADB wireless connect failed: %v. Enable Wireless debugging or run adb tcpip 5555 over USB first", adbAddr, msg, connErr)
 	}
-	_ = c.saved.Add(adbAddr)
+	_ = c.addSaved(adbAddr)
 	c.Devices(ctx, true)
 	return adbAddr, connectMsg, nil
 }

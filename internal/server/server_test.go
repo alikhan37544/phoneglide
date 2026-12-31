@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -12,7 +13,7 @@ import (
 	"github.com/alikhan37544/phoneglide/internal/core"
 )
 
-func testHandler(t *testing.T) (http.Handler, string) {
+func testHandler(t *testing.T) (*Server, string) {
 	t.Helper()
 	t.Setenv("PHONEGLIDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("PHONEGLIDE_TOKEN", "test-token-1234567890")
@@ -133,5 +134,87 @@ func TestURLWithToken(t *testing.T) {
 	got := URLWithToken("http://127.0.0.1:17665", "abc def")
 	if !strings.Contains(got, "token=abc+def") {
 		t.Fatalf("unexpected URL %q", got)
+	}
+}
+
+func TestHandlerEnforcesAuthAndAPIFallbackJSON(t *testing.T) {
+	srv, token := testHandler(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/state", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Handler auth status = %d, want 401", rec.Code)
+	}
+	req = httptest.NewRequest("GET", "/api/does-not-exist", nil)
+	req.Header.Set("X-PhoneGlide-Token", token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("unknown api route = %d %q body=%s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
+func TestSecurityHeadersAndOriginChecks(t *testing.T) {
+	srv, token := testHandler(t)
+	req := httptest.NewRequest("POST", "/api/refresh", nil)
+	req.Header.Set("X-PhoneGlide-Token", token)
+	req.Header.Set("Origin", "http://evil.example")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin POST status = %d, want 403", rec.Code)
+	}
+	req = httptest.NewRequest("GET", "/", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("missing security headers: %v", rec.Header())
+	}
+}
+
+func TestQueryTokenRejectedOnMutations(t *testing.T) {
+	srv, token := testHandler(t)
+	req := httptest.NewRequest("POST", "/api/refresh?token="+token, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("query token on POST status = %d, want 401", rec.Code)
+	}
+}
+
+func TestBootstrapTicketIsSingleUse(t *testing.T) {
+	srv, token := testHandler(t)
+	boot, err := srv.NewBootstrapURL("http://127.0.0.1:17665")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(boot)
+	if err != nil || !strings.HasPrefix(u.Fragment, "bootstrap=") {
+		t.Fatalf("bootstrap URL = %q, err=%v", boot, err)
+	}
+	ticket := strings.TrimPrefix(u.Fragment, "bootstrap=")
+	body := strings.NewReader(`{"ticket":"` + ticket + `"}`)
+	req := httptest.NewRequest("POST", "/api/bootstrap", body)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), token) {
+		t.Fatalf("bootstrap exchange = %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest("POST", "/api/bootstrap", strings.NewReader(`{"ticket":"`+ticket+`"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("reused bootstrap status = %d, want 401", rec.Code)
+	}
+}
+
+func TestDownloadErrorsStayJSON(t *testing.T) {
+	srv, token := testHandler(t)
+	req := httptest.NewRequest("GET", "/api/devices/missing/files/download?path=/sdcard/x", nil)
+	req.Header.Set("X-PhoneGlide-Token", token)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("download missing device = %d %q body=%s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }

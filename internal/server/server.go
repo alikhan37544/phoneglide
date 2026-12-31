@@ -2,40 +2,67 @@
 package server
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/core"
 	"github.com/alikhan37544/phoneglide/internal/model"
 )
 
 type Server struct {
-	core  *core.Core
-	token string
-	web   fs.FS
-	mux   *http.ServeMux
+	core    *core.Core
+	token   string
+	web     fs.FS
+	mux     *http.ServeMux
+	handler http.Handler
+
+	shutdown  func()
+	ticketsMu sync.Mutex
+	tickets   map[string]time.Time
 }
 
 func New(c *core.Core, token string, webFS fs.FS) *Server {
-	s := &Server{core: c, token: token, web: webFS, mux: http.NewServeMux()}
+	s := &Server{
+		core:    c,
+		token:   token,
+		web:     webFS,
+		mux:     http.NewServeMux(),
+		tickets: map[string]time.Time{},
+	}
 	s.routes()
+	s.handler = s.securityHeaders(s.auth(s.mux))
 	return s
 }
 
+// Handler returns the fully wrapped HTTP handler (security headers + auth).
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.handler
+}
+
+// SetShutdown registers a callback used by POST /api/shutdown so the native
+// desktop shell can stop the daemon gracefully.
+func (s *Server) SetShutdown(fn func()) {
+	s.shutdown = fn
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
+	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
 	s.mux.HandleFunc("POST /api/refresh", s.handleRefresh)
@@ -74,6 +101,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/bt/pair", s.handleBTPair)
 	s.mux.HandleFunc("POST /api/bt/connect", s.handleBTConnect)
 
+	// Unknown API paths must return JSON 404, never the SPA fallback.
+	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, errors.New("not found"))
+	})
 	s.mux.HandleFunc("/", s.handleStatic)
 }
 
@@ -111,15 +142,40 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return nil
 }
 
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss: http://127.0.0.1:* http://localhost:*; "+
+				"frame-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/bootstrap" {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Query-string tokens are only accepted for safe reads/downloads/WS
+		// bootstrap; state-changing requests must send the header.
 		provided := r.Header.Get("X-PhoneGlide-Token")
-		if provided == "" {
+		if provided == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			provided = r.URL.Query().Get("token")
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, r.Host) {
+					writeError(w, http.StatusForbidden, errors.New("cross-origin request rejected"))
+					return
+				}
+			}
 		}
 		got := sha256.Sum256([]byte(provided))
 		want := sha256.Sum256([]byte(s.token))
@@ -133,7 +189,65 @@ func (s *Server) auth(next http.Handler) http.Handler {
 
 // ServeHTTP applies token authentication to the API and serves the UI.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.auth(s.mux).ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) handleAPINotFound(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusNotFound, errors.New("not found"))
+}
+
+// NewBootstrapURL creates a short-lived single-use URL that exchanges a
+// nonce for the API token, avoiding the long-lived token in browser argv,
+// logs, history, or referrers.
+func (s *Server) NewBootstrapURL(base string) (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", errors.New("cannot create bootstrap ticket")
+	}
+	ticket := hex.EncodeToString(buf)
+	s.ticketsMu.Lock()
+	now := time.Now()
+	for key, exp := range s.tickets {
+		if now.After(exp) {
+			delete(s.tickets, key)
+		}
+	}
+	s.tickets[ticket] = now.Add(2 * time.Minute)
+	s.ticketsMu.Unlock()
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	u.Fragment = "bootstrap=" + url.QueryEscape(ticket)
+	return u.String(), nil
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.ticketsMu.Lock()
+	exp, ok := s.tickets[body.Ticket]
+	if ok {
+		delete(s.tickets, body.Ticket)
+	}
+	s.ticketsMu.Unlock()
+	if !ok || time.Now().After(exp) {
+		writeError(w, http.StatusUnauthorized, errors.New("invalid or expired bootstrap ticket"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": s.token})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if s.shutdown != nil {
+		go s.shutdown()
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -155,9 +269,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Features      map[string]bool `json:"features"`
-		IOSDecoder    *string         `json:"ios_decoder"`
-		MirrorQuality *string         `json:"mirror_quality"`
+		Features      map[string]*bool `json:"features"`
+		IOSDecoder    *string          `json:"ios_decoder"`
+		MirrorQuality *string          `json:"mirror_quality"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -167,7 +281,15 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("features, ios_decoder, or mirror_quality is required"))
 		return
 	}
-	updated, err := s.core.UpdateSettingsAll(body.Features, body.IOSDecoder, body.MirrorQuality)
+	updates := make(map[string]bool, len(body.Features))
+	for key, value := range body.Features {
+		if value == nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("feature %q must be true or false", key))
+			return
+		}
+		updates[key] = *value
+	}
+	updated, err := s.core.UpdateSettingsAll(updates, body.IOSDecoder, body.MirrorQuality)
 	if err != nil {
 		writeError(w, statusForSettingsError(err), err)
 		return
@@ -276,13 +398,58 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const maxUpload = int64(2) << 30
+	if r.ContentLength > maxUpload {
+		writeError(w, http.StatusRequestEntityTooLarge, errors.New("upload exceeds the 2 GiB limit"))
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	remote, bytesWritten, err := s.core.PushFile(r.Context(), r.PathValue("id"), dir, name, r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, errors.New("upload exceeds the 2 GiB limit"))
+			return
+		}
 		writeError(w, errorStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": remote, "bytes": bytesWritten})
+}
+
+// deferredResponseWriter commits response headers on the first Write so
+// validation or early driver failures can still return a JSON error.
+type deferredResponseWriter struct {
+	w           http.ResponseWriter
+	headers     http.Header
+	started     bool
+	writeHeader bool
+}
+
+func (d *deferredResponseWriter) Header() http.Header { return d.headers }
+
+func (d *deferredResponseWriter) WriteHeader(status int) {
+	if d.started {
+		return
+	}
+	d.started = true
+	d.writeHeader = true
+	for k, vals := range d.headers {
+		d.w.Header()[k] = vals
+	}
+	d.w.WriteHeader(status)
+}
+
+func (d *deferredResponseWriter) Write(p []byte) (int, error) {
+	if !d.started {
+		d.WriteHeader(http.StatusOK)
+	}
+	return d.w.Write(p)
+}
+
+func (d *deferredResponseWriter) commit() {
+	if !d.started {
+		d.WriteHeader(http.StatusOK)
+	}
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -297,14 +464,23 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := path.Base(remote)
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
-	w.Header().Set("Cache-Control", "no-store")
-	if err := s.core.PullFile(r.Context(), r.PathValue("id"), remote, w); err != nil {
-		// Headers may already be committed; log is not possible here, so the
-		// truncated response is the signal.
-		return
+	headers := http.Header{}
+	headers.Set("Content-Type", "application/octet-stream")
+	headers.Set("Cache-Control", "no-store")
+	if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name}); disposition != "" {
+		headers.Set("Content-Disposition", disposition)
 	}
+	dw := &deferredResponseWriter{w: w, headers: headers}
+	if err := s.core.PullFile(r.Context(), r.PathValue("id"), remote, dw); err != nil {
+		if !dw.started {
+			writeError(w, errorStatus(err), err)
+			return
+		}
+		// Headers are already committed; abort so clients see a truncated
+		// transfer instead of a false empty success.
+		panic(http.ErrAbortHandler)
+	}
+	dw.commit()
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -344,6 +520,10 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorStatus(err), err)
 		return
 	}
+	if len(png) < 8 || !bytes.Equal(png[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		writeError(w, http.StatusBadGateway, errors.New("device returned an invalid screenshot"))
+		return
+	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(png)
@@ -372,6 +552,14 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, req model
 	sess, err := s.core.StartSession(r.Context(), req)
 	if err != nil {
 		writeError(w, errorStatus(err), err)
+		return
+	}
+	if sess.State == model.SessionError {
+		msg := sess.Error
+		if msg == "" {
+			msg = "session failed to start"
+		}
+		writeError(w, http.StatusBadGateway, errors.New(msg))
 		return
 	}
 	writeJSON(w, http.StatusCreated, sess)
@@ -515,7 +703,10 @@ func (s *Server) handleBTScan(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Seconds int `json:"seconds"`
 	}
-	_ = decodeJSON(w, r, &body)
+	if err := decodeJSON(w, r, &body); err != nil && r.ContentLength != 0 {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	status, err := s.core.BluetoothScan(r.Context(), body.Seconds)
 	if err != nil {
 		writeError(w, errorStatus(err), err)
@@ -603,14 +794,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// URLWithToken is used by the CLI to open the UI.
+// URLWithToken appends a token in the URL fragment so it is available to the
+// UI bootstrap script without being sent to the server, referrers, or logs.
 func URLWithToken(base, token string) string {
 	u, err := url.Parse(base)
 	if err != nil {
 		return base
 	}
-	q := u.Query()
-	q.Set("token", token)
-	u.RawQuery = q.Encode()
+	u.Fragment = "token=" + url.QueryEscape(token)
 	return u.String()
 }

@@ -117,3 +117,14 @@ func TestWirelessDeviceArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRemoteBrowseNativeArrayAndVersionSuffix(t *testing.T) {
+	out := `[{"identifier":"RP-1","address":"192.168.1.34","port":49152,"deviceInfo":{"DeviceName":"iPhone"}}]`
+	got := ParseRemoteBrowse(out)
+	if len(got) != 1 || got[0].Identifier != "RP-1" || got[0].Address != "192.168.1.34" || got[0].Port != 49152 {
+		t.Fatalf("native browse parse = %+v", got)
+	}
+	if major, _ := ParseVersion("27+"); major != 27 {
+		t.Fatalf("ParseVersion(27+) = %d, want 27", major)
+	}
+}
