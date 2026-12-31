@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneGlide
+GenericName=Phone Companion
+Comment=Mirror Android and iOS phones, open apps in windows, and transfer files
+Exec=@EXEC@
+Icon=phoneglide
+Terminal=false
+Categories=Utility;Network;
+Keywords=phone;android;iphone;mirror;scrcpy;adb;ios;
+StartupNotify=true
+StartupWMClass=phoneglide-desktop

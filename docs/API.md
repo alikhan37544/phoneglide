@@ -74,7 +74,7 @@ Returns everything the UI needs to render:
   "devices": [],
   "sessions": [],
   "platform": "linux",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "tools": { "adb": true, "scrcpy": true, "pymobiledevice3": true, "uxplay": false, "bluetoothctl": true, "nmcli": true },
   "discovery": {
     "mdns": [ { "name": "adb-...", "type": "_adb-tls-connect._tcp", "address": "192.168.1.8:43965" } ],

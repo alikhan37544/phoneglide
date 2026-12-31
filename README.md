@@ -6,7 +6,9 @@ PhoneGlide is a local-first desktop companion for Android and iOS. It mirrors ph
 
 No cloud account is required. The daemon listens only on localhost and authenticates its local API with a per-user token.
 
-> Status: early MVP. Android is the primary working path. iOS mirroring targets iOS 27+ through Apple's CoreDevice developer services and is experimental. iPhones on older iOS versions can use the optional AirPlay fallback.
+**Version 1.0.0** — first stable release. Android is the primary working path. iPhone mirroring targets iOS 27+ through Apple's CoreDevice developer services; older iPhones can use the optional passive AirPlay fallback.
+
+**New here?** Download the installer for your OS from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases) and follow the [Install & Connection Guide](docs/INSTALL.md) for Linux, Windows, macOS, Android, and iPhone setup.
 
 ## Features
 
@@ -47,14 +49,17 @@ phoneglide features set control=on multi_window=on
 
 Features: `mirror`, `control`, `multi_window`, `virtual_display`, `apps`, `files`, `clipboard`, `audio`, `screenshots`, `wireless`, `bluetooth`, `ios_coredevice`, `airplay`.
 
-## Quick start
+## Install
 
-Requirements on the host:
+Grab the package for your computer from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases):
 
-- Go 1.23+ to build
-- `adb` and `scrcpy` 5.x (Android)
-- Optional: `pymobiledevice3` (iOS 27+ mirroring), `usbmuxd`/`libimobiledevice` (iOS discovery and files), `uxplay` (AirPlay fallback), `qrencode` (QR pairing)
-- A graphical session for native mirror windows
+- **Linux:** `PhoneGlide-1.0.0-linux-amd64.deb` (Ubuntu 24.04+/Debian 13+) or the portable `.tar.gz` with `./install.sh`.
+- **Windows:** `PhoneGlide-1.0.0-windows-amd64-setup.exe` (per-user, no admin) or the portable `.zip`.
+- **macOS 11+:** `PhoneGlide-1.0.0-macos-universal.dmg` (Apple Silicon + Intel) or `.zip`.
+
+Then install the host tools for your phones (`adb` + `scrcpy` 5.x for Android; `pymobiledevice3` and `usbmuxd`/`libimobiledevice` for iPhone). The complete walkthrough — install, wired and wireless Android, wired and wireless iPhone, hotspots, troubleshooting — is in **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+Build from source instead:
 
 ```sh
 make build
@@ -125,6 +130,8 @@ See:
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/API.md](docs/API.md)
+- [docs/INSTALL.md](docs/INSTALL.md)
+- [RELEASE_NOTES.md](RELEASE_NOTES.md)
 - [docs/ROADMAP.md](docs/ROADMAP.md)
 - [docs/TESTING.md](docs/TESTING.md)
 
