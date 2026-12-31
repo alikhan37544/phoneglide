@@ -1,14 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="apple">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PhoneGlide — One desktop, every phone</title>
   <meta name="description" content="PhoneGlide local web UI: mirror phones, open Android apps in their own windows, browse files, and manage connections.">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#FFD23F">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f5f7">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="theme-apple.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('pg_theme');
+        if (t === 'apple' || t === 'midnight' || t === 'playful') document.documentElement.dataset.theme = t;
+      } catch (e) { /* storage unavailable: default theme */ }
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#app">Skip to content</a>

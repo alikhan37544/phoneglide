@@ -22,6 +22,26 @@ No cloud account is required. The daemon listens only on localhost and authentic
 - **Local web UI** — open as many workspace panels as you like; native mirroring/app windows are spawned by the daemon.
 - **CLI and HTTP API** — scriptable from the terminal.
 
+## Themes
+
+Pick a theme under **Appearance** in the sidebar; the choice is remembered per browser.
+
+- **Light (default)** — calm, Apple-inspired neutral surfaces, one accent, bundled Inter font.
+- **Dark** — matching dark appearance.
+- **Sticker Book** — the loud, colorful poster/sticker theme with Fredoka and Space Grotesk.
+
+## Feature toggles
+
+Every capability can be switched on or off in **Features** (sidebar) or with the CLI. Disabled features are removed from device capabilities and rejected by the daemon, so the UI adapts immediately.
+
+```sh
+phoneglide features
+phoneglide features set control=off multi_window=off
+phoneglide features set control=on multi_window=on
+```
+
+Features: `mirror`, `control`, `multi_window`, `virtual_display`, `apps`, `files`, `clipboard`, `audio`, `screenshots`, `wireless`, `bluetooth`, `ios_coredevice`, `airplay`.
+
 ## Quick start
 
 Requirements on the host:

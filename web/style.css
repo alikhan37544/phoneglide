@@ -4573,3 +4573,91 @@ button {
     animation: none !important;
   }
 }
+
+/* ------------------------------ Theme switcher (Sticker Book) ------ */
+
+.theme-switch {
+  margin-top: 2px;
+  padding: 9px 10px 10px;
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  background: var(--white);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.theme-switch-label {
+  margin-bottom: 6px;
+  font-family: var(--font-head);
+  font-weight: 600;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.theme-switch-options {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.theme-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-head);
+  font-weight: 600;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--ink);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.1s ease;
+}
+
+.theme-option .icon { width: 13px; height: 13px; }
+.theme-option:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--ink); }
+.theme-option:active { transform: translate(1px, 1px); box-shadow: 0 0 0 transparent; }
+.theme-option.is-active { background: var(--yellow); }
+
+/* ------------------------------ Features modal (Sticker Book) ----- */
+
+.feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 48vh;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.feature-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: var(--paper-2);
+  box-shadow: 2px 2px 0 var(--ink);
+  cursor: pointer;
+}
+
+.feature-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--cobalt);
+  flex: none;
+}
+
+.feature-copy { display: flex; flex-direction: column; gap: 1px; }
+.feature-row-title { font-family: var(--font-head); font-weight: 600; font-size: 15px; line-height: 1.2; }
+.feature-row-desc { font-size: 12px; line-height: 1.4; color: var(--ink-soft); }
+.feature-actions { margin-top: 4px; }

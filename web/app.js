@@ -108,6 +108,9 @@ const ICONS = {
   exit: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4"/><path d="M19 12H9"/>',
   star: '<path d="M12 2.2l2.7 6.3 6.8.6-5.1 4.5 1.5 6.7L12 16.9 6.1 20.3l1.5-6.7L2.5 9.1l6.8-.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>',
   sparkle: '<path d="M12 1.5c1.7 5.6 4.9 8.8 10.5 10.5-5.6 1.7-8.8 4.9-10.5 10.5C10.3 16.9 7.1 13.7 1.5 12 7.1 10.3 10.3 7.1 12 1.5Z" fill="currentColor" stroke="none"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>',
+  moon: '<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 
 /* Sticker-badge glider logo (static, trusted markup). */
@@ -118,6 +121,14 @@ const LOGO_INNER = `
   <path d="M31.2 38.4 31.2 50.2 36.4 43.6" fill="#FF5A5F" stroke="#171717" stroke-width="3" stroke-linejoin="round"/>
   <circle cx="48" cy="47" r="4.2" fill="#FF9EC4" stroke="#171717" stroke-width="2.6"/>
   <path d="M9 17.5h7M7 23h5" stroke="#9BE7FF" stroke-width="3" stroke-linecap="round"/>
+`;
+
+/* Calm-theme logo mark: monochrome glider in a rounded tile (currentColor). */
+const CLEAN_LOGO_INNER = `
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="currentColor"/>
+  <path d="M12.5 33 52 13 39.5 51.5 30 37.5 Z" fill="#fff"/>
+  <path d="M30 37.5 52 13" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M30 37.5v11l5.4-6.4" fill="#fff" opacity="0.82"/>
 `;
 
 /* Empty-state illustration: glider, phone, desktop window and clouds (static). */
@@ -210,6 +221,53 @@ function storageSet(key, value) {
 function localGet(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
 function localSet(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* ignore */ } }
 
+const THEMES = [
+  { id: 'apple', label: 'Light', icon: 'sun', title: 'Light — calm, native-feeling default' },
+  { id: 'midnight', label: 'Dark', icon: 'moon', title: 'Dark — native-feeling dark appearance' },
+  { id: 'playful', label: 'Sticker', icon: 'sparkle', title: 'Sticker Book — colorful poster theme' },
+];
+const THEME_META_COLORS = { apple: '#f5f5f7', midnight: '#000000', playful: '#ffd23f' };
+
+function currentTheme() {
+  const value = document.documentElement.dataset.theme;
+  return THEMES.some(t => t.id === value) ? value : 'apple';
+}
+
+function isCalmTheme() {
+  return currentTheme() !== 'playful';
+}
+
+/* Theme-aware copy: literal, calm wording in Light/Dark; playful wording in Sticker Book. */
+function copy(calmText, playfulText) {
+  return isCalmTheme() ? calmText : playfulText;
+}
+
+function applyTheme(id, rerender) {
+  const next = THEMES.some(t => t.id === id) ? id : 'apple';
+  document.documentElement.dataset.theme = next;
+  localSet('pg_theme', next);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEME_META_COLORS[next] || '#f5f5f7');
+  if (rerender !== false) {
+    closeModal(true);
+    startView();
+  }
+}
+
+function buildThemeSwitcher() {
+  const active = currentTheme();
+  return h('div', { class: 'theme-switch', role: 'group', 'aria-label': 'Appearance' },
+    h('div', { class: 'theme-switch-label' }, 'Appearance'),
+    h('div', { class: 'theme-switch-options' }, THEMES.map(t => h('button', {
+      type: 'button',
+      class: `theme-option${active === t.id ? ' is-active' : ''}`,
+      'aria-pressed': active === t.id ? 'true' : 'false',
+      title: t.title,
+      onclick: () => { if (currentTheme() !== t.id) applyTheme(t.id, true); },
+    }, icon(t.icon), h('span', null, t.label))))
+  );
+}
+
 function staticSvg(className, viewBox, inner, extraAttrs) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', viewBox);
@@ -249,7 +307,7 @@ function logoSvg(size, className) {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   /* Static, trusted markup only. */
-  svg.innerHTML = LOGO_INNER;
+  svg.innerHTML = isCalmTheme() ? CLEAN_LOGO_INNER : LOGO_INNER;
   return svg;
 }
 
@@ -311,6 +369,19 @@ function formatWhen(iso) {
 function deviceName(dev) {
   if (!dev) return 'Device';
   return dev.name || dev.model || dev.serial || dev.id || 'Device';
+}
+
+function humanizePackage(pkg) {
+  const raw = String(pkg || '').split('.').filter(Boolean).pop() || String(pkg || 'App');
+  const words = raw.replace(/[_\-.]+/g, ' ').trim();
+  return words.replace(/\b[a-z]/g, c => c.toUpperCase()) || 'App';
+}
+
+function appTitle(app) {
+  const label = app && app.label ? String(app.label) : '';
+  const pkg = app && app.package ? String(app.package) : '';
+  if (isCalmTheme() && (!label || label === pkg)) return humanizePackage(pkg);
+  return label || pkg || 'App';
 }
 
 function deviceOnline(dev) {
@@ -562,7 +633,7 @@ function renderBoot(text) {
   root.replaceChildren(h('div', { class: 'boot-screen' },
     h('div', { class: 'boot-logo' }, logoSvg(88)),
     h('div', { class: 'boot-title' }, 'PhoneGlide'),
-    h('div', { class: 'boot-row' }, spinner(), h('span', null, text || 'Warming up the glider…'))
+    h('div', { class: 'boot-row' }, spinner(), h('span', null, text || copy('Starting PhoneGlide…', 'Warming up the glider…')))
   ));
 }
 
@@ -745,8 +816,9 @@ function buildSidebar(devices, selected) {
   );
 
   const refreshBtn = pending.refresh
-    ? h('button', { type: 'button', class: 'btn btn-paper btn-block', disabled: true }, spinner(), h('span', null, 'Refreshing devices…'))
-    : h('button', { type: 'button', class: 'btn btn-paper btn-block', onclick: () => forceRefresh(true) }, icon('refresh'), h('span', null, 'Refresh devices'));
+    ? h('button', { type: 'button', class: 'btn btn-paper', disabled: true }, spinner(), h('span', null, 'Refreshing…'))
+    : h('button', { type: 'button', class: 'btn btn-paper', onclick: () => forceRefresh(true), title: 'Refresh devices and sessions' }, icon('refresh'), h('span', null, 'Refresh'));
+  const featuresBtn = h('button', { type: 'button', class: 'btn btn-violet', onclick: openFeaturesModal, title: 'Turn features on or off' }, icon('sliders'), h('span', null, 'Features'));
 
   const actions = h('div', { class: 'side-actions' },
     h('button', { type: 'button', class: 'btn btn-coral btn-block btn-lg side-main-btn', onclick: () => openWirelessModal('pair') }, icon('link'), h('span', null, 'Pair wireless')),
@@ -754,13 +826,14 @@ function buildSidebar(devices, selected) {
       h('button', { type: 'button', class: 'btn btn-cobalt', onclick: () => openWirelessModal('direct') }, icon('plus'), h('span', null, 'Add device')),
       h('button', { type: 'button', class: 'btn btn-sky', onclick: openBluetoothModal }, icon('bluetooth'), h('span', null, 'Bluetooth'))
     ),
-    refreshBtn
+    h('div', { class: 'side-actions-row' }, refreshBtn, featuresBtn),
+    buildThemeSwitcher()
   );
 
   const list = h('div', { class: 'device-list' });
   if (!devices.length) {
     list.appendChild(h('div', { class: 'device-list-empty' },
-      h('div', { class: 'device-list-empty-title' }, 'No phones on the radar'),
+      h('div', { class: 'device-list-empty-title' }, copy('No devices connected', 'No phones on the radar')),
       h('div', { class: 'device-list-empty-text' }, 'Plug in over USB, or pair over Wi-Fi with a 6-digit code.')
     ));
   } else {
@@ -773,7 +846,7 @@ function buildSidebar(devices, selected) {
   if (mdns.length) {
     nearby = [
       h('div', { class: 'side-section-title' },
-        h('span', null, 'On the radar'),
+        h('span', null, copy('Nearby', 'On the radar')),
         h('span', { class: 'count-sticker' }, `${mdns.length} mDNS`)
       ),
       h('div', { class: 'nearby-list' }, mdns.slice(0, 6).map(s => {
@@ -805,7 +878,7 @@ function buildSidebar(devices, selected) {
   const metaBits = [data.platform, data.version ? 'v' + data.version : ''].filter(Boolean).join(' · ');
   const toolsCard = h('section', { class: 'side-card tools-card', 'aria-label': 'Tool status' },
     h('div', { class: 'side-card-head' },
-      h('span', { class: 'side-card-title' }, h('span', { class: 'icon-block yellow' }, icon('tools')), h('span', null, 'Toolbox')),
+      h('span', { class: 'side-card-title' }, h('span', { class: 'icon-block yellow' }, icon('tools')), h('span', null, copy('System status', 'Toolbox'))),
       metaBits ? h('span', { class: 'side-card-meta' }, metaBits) : null
     ),
     toolKeys.length
@@ -881,7 +954,7 @@ function buildDeviceItem(dev, selected) {
 
 function buildMain(selected, devices, sessions, data) {
   const top = h('header', { class: 'main-top' },
-    h('div', { class: 'main-top-title' }, icon('bolt'), h('span', null, selected ? 'Departures board' : 'Welcome aboard')),
+    h('div', { class: 'main-top-title' }, icon('bolt'), h('span', null, selected ? copy('Device', 'Departures board') : copy('Devices', 'Welcome aboard'))),
     h('div', { class: 'main-top-meta' },
       state.daemonError
         ? h('span', { class: 'daemon-pill err' }, icon('alert'), h('span', null, 'Daemon unreachable'))
@@ -1023,7 +1096,7 @@ function buildDeviceHeader(dev) {
   const isWireless = dev.transport === 'wifi' || dev.transport === 'bluetooth';
   const batteryKnown = typeof dev.battery === 'number' && dev.battery >= 0;
   const transport = dev.transport || 'unknown';
-  const subtitle = [dev.model, dev.os].filter(Boolean).join(' · ');
+  const subtitle = [dev.model, dev.os, isCalmTheme() ? '' : (dev.driver ? `${dev.driver} driver` : '')].filter(Boolean).join(' · ');
   const notes = Array.isArray(caps.notes) ? caps.notes.filter(n => typeof n === 'string' && n.trim()) : [];
 
   const mirrorBtn = h('button', {
@@ -1031,7 +1104,7 @@ function buildDeviceHeader(dev) {
     disabled: mirroring || !canMirror || !online,
     title: !canMirror ? 'Mirroring is not supported on this device' : !online ? 'Device is not online' : isIOS ? 'Start iOS 27+ CoreDevice mirror' : 'Mirror the phone in its own window',
     onclick: () => launchSession(dev, { kind: 'mirror' }, { pendingKey: 'mirror', preopenUrl: isIOS && online }),
-  }, mirroring ? spinner() : icon('cast'), h('span', null, mirroring ? 'Starting…' : 'Mirror phone'));
+  }, mirroring ? spinner() : icon('cast'), h('span', null, mirroring ? 'Starting…' : copy('Mirror', 'Mirror phone')));
 
   const desktopBtn = isIOS ? null : h('button', {
     type: 'button', class: 'btn btn-cobalt btn-lg',
@@ -1045,7 +1118,7 @@ function buildDeviceHeader(dev) {
     disabled: !canApps,
     title: canApps ? 'Open the App drawer panel' : 'App listing is not available on this device',
     onclick: () => openPanel('apps', dev.id),
-  }, icon('grid'), h('span', null, 'App drawer'));
+  }, icon('grid'), h('span', null, copy('Apps', 'App drawer')));
 
   const filesBtn = h('button', {
     type: 'button', class: 'btn btn-lime btn-lg',
@@ -1098,7 +1171,7 @@ function buildDeviceHeader(dev) {
         h('h1', { class: 'device-title hero-name' }, deviceName(dev))
       ),
       h('div', { class: 'device-subtitle hero-sub' },
-        [subtitle, dev.driver ? `${dev.driver} driver` : ''].filter(Boolean).join(' · ') || String(dev.id)
+        subtitle || String(dev.id)
       ),
       h('div', { class: 'hero-meta' },
         batteryKnown ? batteryGauge(dev.battery) : null,
@@ -1151,9 +1224,12 @@ function buildSessionsSection(dev, sessions, devices) {
   const section = h('section', { class: 'sessions-section', 'aria-label': 'Windows and sessions' },
     h('div', { class: 'section-head' },
       h('div', null,
-        h('div', { class: 'section-kicker' }, 'ON SCREEN NOW'),
-        h('h2', { class: 'section-title' }, 'Windows ', h('span', { class: 'wavy' }, 'in flight')),
-        h('p', { class: 'section-sub' }, 'Mirror and app windows are real OS windows; web viewers open in a browser popup. Stop closes a session.')
+        h('div', { class: 'section-kicker' }, copy('SESSIONS', 'ON SCREEN NOW')),
+        h('h2', { class: 'section-title' }, copy('Active sessions', ['Windows ', h('span', { class: 'wavy' }, 'in flight')])),
+        h('p', { class: 'section-sub' }, copy(
+          'Mirror and app windows open as separate OS windows. Web viewers open in a browser or native window. Stop closes a session.',
+          'Mirror and app windows are real OS windows; web viewers open in a browser popup. Stop closes a session.'
+        ))
       ),
       h('span', { class: 'count-sticker' }, `${active.length} active${ended.length ? ` · ${ended.length} ended` : ''}`)
     )
@@ -1163,8 +1239,11 @@ function buildSessionsSection(dev, sessions, devices) {
     section.appendChild(h('div', { class: 'session-empty' },
       h('span', { class: 'session-empty-icon' }, icon('monitor')),
       h('div', null,
-        h('div', { class: 'session-empty-title' }, 'No tickets punched yet'),
-        h('div', { class: 'session-empty-text' }, `Use Mirror phone, Desktop, or the App drawer for ${deviceName(dev)}. Each Android app opens on its own virtual display in its own window.`)
+        h('div', { class: 'session-empty-title' }, copy('No open windows', 'No tickets punched yet')),
+        h('div', { class: 'session-empty-text' }, copy(
+          `Use Mirror Phone, Desktop, or Apps for ${deviceName(dev)} to open a window. Each Android app opens on its own virtual display.`,
+          `Use Mirror phone, Desktop, or the App drawer for ${deviceName(dev)}. Each Android app opens on its own virtual display in its own window.`
+        ))
       )
     ));
   } else {
@@ -1173,8 +1252,8 @@ function buildSessionsSection(dev, sessions, devices) {
 
   if (ended.length) {
     section.appendChild(h('div', { class: 'subsection-head' },
-      h('h3', { class: 'subsection-title' }, 'Ended flights'),
-      h('span', { class: 'subsection-sub' }, 'Exited or failed — dismiss to clear them from the board.')
+      h('h3', { class: 'subsection-title' }, copy('Ended sessions', 'Ended flights')),
+      h('span', { class: 'subsection-sub' }, copy('Exited or failed — dismiss to clear them from the list.', 'Exited or failed — dismiss to clear them from the board.'))
     ));
     section.appendChild(h('div', { class: 'session-grid' }, ended.map(s => buildSessionCard(s, nameFor(s.device_id)))));
   }
@@ -1679,6 +1758,75 @@ function openWirelessModal(initialTab, prefillAddress) {
 
 /* ---------------------------- Bluetooth ---------------------------- */
 
+const FEATURE_DEFS = [
+  ['mirror', 'Mirroring', 'Allow mirror sessions (phone mirror, app windows, desktop, iOS mirror).'],
+  ['control', 'Remote control', 'Send keyboard and pointer input. Off = watch-only Android mirror.'],
+  ['multi_window', 'Multi-window app mode', 'Android apps on independent virtual displays, each in its own window.'],
+  ['virtual_display', 'Virtual displays', 'Create Android desktop-mode virtual display windows.'],
+  ['apps', 'Apps', 'App drawer, app launching, and the iOS CoreDevice app list.'],
+  ['files', 'Files', 'Browse, upload, download, and delete files on the phone.'],
+  ['clipboard', 'Clipboard', 'Clipboard read/write (iOS 27+ CoreDevice).'],
+  ['audio', 'Audio', 'Forward phone audio to the computer. Off forces muted sessions.'],
+  ['screenshots', 'Screenshots', 'Capture device screenshots.'],
+  ['wireless', 'Wireless connections', 'Direct wireless debugging, pairing, and Bluetooth-to-ADB bootstrap.'],
+  ['bluetooth', 'Bluetooth', 'Bluetooth scanning, pairing, and PAN/hotspot bootstrap.'],
+  ['ios_coredevice', 'iOS CoreDevice', 'iOS 27+ mirror, control, apps, clipboard, and screenshots (Developer Mode + DDI).'],
+  ['airplay', 'AirPlay fallback', 'Passive UxPlay mirroring for older iPhones (no remote control).'],
+];
+
+async function openFeaturesModal() {
+  let features = null;
+  try {
+    const res = await api('/api/settings');
+    features = (res && res.features) || {};
+  } catch (e) {
+    if (e && e.status !== 401) toast(`Could not load features: ${(e && e.message) || 'unknown error'}`, 'error');
+    return;
+  }
+  const modal = openModal({
+    title: 'Features',
+    subtitle: 'Turn capabilities on or off. Disabled features disappear from every device and are rejected by the daemon.',
+    className: 'modal-wide features-modal',
+  });
+  if (!modal) return;
+  const errorEl = h('div', { class: 'form-error', role: 'alert' });
+  const inputs = {};
+  const rows = FEATURE_DEFS.map(([key, label, desc]) => {
+    const input = h('input', { type: 'checkbox', id: 'feature-' + key, checked: features[key] !== false });
+    inputs[key] = input;
+    return h('label', { class: 'feature-row', for: 'feature-' + key },
+      input,
+      h('span', { class: 'feature-copy' },
+        h('span', { class: 'feature-row-title' }, label),
+        h('span', { class: 'feature-row-desc' }, desc)
+      )
+    );
+  });
+  const cancelBtn = h('button', { type: 'button', class: 'btn btn-paper', onclick: () => closeModal() }, h('span', null, 'Cancel'));
+  const saveBtn = h('button', { type: 'button', class: 'btn btn-coral' }, icon('check'), h('span', null, 'Save features'));
+  saveBtn.addEventListener('click', async () => {
+    errorEl.textContent = '';
+    const updates = {};
+    for (const key of Object.keys(inputs)) updates[key] = inputs[key].checked;
+    setButtonBusy(saveBtn, 'Saving…');
+    try {
+      await api('/api/settings', { method: 'PATCH', body: { features: updates } });
+      toast('Features updated', 'success');
+      await forceRefresh(false);
+      closeModal();
+    } catch (e) {
+      resetButton(saveBtn, 'check', 'Save features');
+      if (e && e.status === 401) return;
+      errorEl.textContent = (e && e.message) || 'Could not save features.';
+    }
+  });
+  modal.bodyEl.replaceChildren(
+    h('div', { class: 'feature-list' }, rows),
+    errorEl,
+    h('div', { class: 'modal-actions feature-actions' }, cancelBtn, saveBtn)
+  );
+}
+
 function openBluetoothModal() {
   const ui = { status: null, loading: true, error: '', scanning: false, busy: {}, timer: null, closed: false };
   const shell = h('div', { class: 'bt-shell' });
@@ -1989,8 +2137,8 @@ function setupAppsPanel() {
   const body = h('div', { class: 'panel-body apps-panel' },
     h('div', { class: 'panel-hero' },
       h('div', null,
-        h('div', { class: 'eyebrow' }, 'BOARDING PASS · EVERY APP GETS A WINDOW'),
-        h('h1', { class: 'panel-hero-title' }, 'App ', h('span', { class: 'hl hl-yellow' }, 'drawer')),
+        h('div', { class: 'eyebrow' }, copy('APPLICATIONS', 'BOARDING PASS · EVERY APP GETS A WINDOW')),
+        h('h1', { class: 'panel-hero-title' }, copy('Apps', ['App ', h('span', { class: 'hl hl-yellow' }, 'drawer')])),
         h('p', { class: 'panel-hero-sub' }, 'Search installed apps and launch any of them in its own desktop window (Android 10+ with scrcpy 5.x).')
       )
     ),
@@ -2081,13 +2229,14 @@ function setupAppsPanel() {
     listEl.replaceChildren(...filtered.map((app, idx) => {
       const launching = ui.launching.has(app.package);
       const isIOS = ui.driver === 'ios';
+      const title = appTitle(app);
       const disabled = !canOpen || launching;
       const reason = !canOpen
         ? (ui.device && ui.device.state !== 'online' ? 'Device is not online' : isIOS ? 'iOS app launching needs CoreDevice' : 'Multi-window is not available on this device')
         : isIOS
-          ? `Launch ${app.label || app.package} on the iPhone and show it in the mirror viewer`
-          : `Open ${app.label || app.package} in its own window`;
-      const initial = (app.label || app.package || '?').trim().charAt(0).toUpperCase() || '?';
+          ? `Launch ${title} on the iPhone and show it in the mirror viewer`
+          : `Open ${title} in its own window`;
+      const initial = (title || '?').trim().charAt(0).toUpperCase() || '?';
       const tone = toneForPackage(app.package);
       const dark = DARK_TONES.has(tone);
       const tile = h('div', { class: `app-row app-tile tile-${tone}${dark ? ' tile-dark' : ''}${disabled && !launching ? ' is-disabled' : ''}`, role: 'listitem' },
@@ -2097,16 +2246,16 @@ function setupAppsPanel() {
         ),
         h('div', { class: 'app-info' },
           h('div', { class: 'app-name-row' },
-            h('span', { class: 'app-name' }, app.label || app.package)
+            h('span', { class: 'app-name' }, title)
           ),
           h('div', { class: 'app-pkg mono' }, app.package)
         ),
         h('button', {
           type: 'button', class: 'btn btn-paper app-open-btn',
           disabled, title: reason,
-          'aria-label': isIOS ? `${launching ? 'Launching' : 'Launch'} ${app.label || app.package} on the iPhone` : `${launching ? 'Opening' : 'Open'} ${app.label || app.package} in a new window`,
+          'aria-label': isIOS ? `${launching ? 'Launching' : 'Launch'} ${title} on the iPhone` : `${launching ? 'Opening' : 'Open'} ${title} in a new window`,
           onclick: () => openApp(app),
-        }, launching ? spinner() : icon(isIOS ? 'cast' : 'external'), h('span', null, isIOS ? (launching ? 'Launching…' : 'Open on iPhone') : (launching ? 'Opening…' : 'Open window')))
+        }, launching ? spinner() : icon(isIOS ? 'cast' : 'external'), h('span', null, isIOS ? (launching ? 'Launching…' : 'Open on iPhone') : (launching ? 'Opening…' : copy('Open', 'Open window'))))
       );
       tile.style.setProperty('--i', String(Math.min(idx, 12)));
       return tile;
@@ -2124,24 +2273,24 @@ function setupAppsPanel() {
         });
         const active = ((state.data && state.data.sessions) || []).find(s => s.device_id === deviceId && s.kind === 'ios-mirror' && (s.state === 'running' || s.state === 'starting'));
         if (active) {
-          toast(`Launched ${app.label || app.package} on the iPhone`, 'success');
+          toast(`Launched ${appTitle(app)} on the iPhone`, 'success');
           if (active.url) openSessionUrl(active.url, active.title || 'PhoneGlide Viewer');
         } else {
           const session = await api('/api/sessions', {
             method: 'POST', body: { device_id: deviceId, kind: 'ios-mirror' },
           });
-          toast(`Launched ${app.label || app.package} on the iPhone`, 'success');
+          toast(`Launched ${appTitle(app)} on the iPhone`, 'success');
           if (session && session.url) openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
         }
       } else {
         await api('/api/sessions', {
           method: 'POST',
-          body: { device_id: deviceId, kind: 'app', package: app.package, title: app.label || app.package },
+          body: { device_id: deviceId, kind: 'app', package: app.package, title: appTitle(app) },
         });
-        toast(`Opening ${app.label || app.package} in a new window`, 'success');
+        toast(`Opening ${appTitle(app)} in a new window`, 'success');
       }
     } catch (e) {
-      if (e && e.status !== 401) toast(`Could not open ${app.label || app.package}: ${(e && e.message) || 'unknown error'}`, 'error');
+      if (e && e.status !== 401) toast(`Could not open ${appTitle(app)}: ${(e && e.message) || 'unknown error'}`, 'error');
     } finally {
       ui.launching.delete(app.package);
       if (state.token) renderList();
@@ -2301,8 +2450,8 @@ function setupFilesPanel() {
   const body = h('div', { class: 'panel-body files-panel' },
     h('div', { class: 'panel-hero' },
       h('div', null,
-        h('div', { class: 'eyebrow' }, 'CARGO HOLD · /sdcard'),
-        h('h1', { class: 'panel-hero-title' }, 'Files ', h('span', { class: 'hl hl-lime' }, 'on board')),
+        h('div', { class: 'eyebrow' }, copy('INTERNAL STORAGE', 'CARGO HOLD · /sdcard')),
+        h('h1', { class: 'panel-hero-title' }, copy('Files', ['Files ', h('span', { class: 'hl hl-lime' }, 'on board')])),
         h('p', { class: 'panel-hero-sub' }, 'Browse, download, upload, and delete files on the device. Transfers go directly through the local daemon.')
       )
     ),
