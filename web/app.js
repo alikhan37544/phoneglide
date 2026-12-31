@@ -1501,7 +1501,11 @@ async function launchSession(dev, body, opts) {
   try {
     const session = await api('/api/sessions', { method: 'POST', body: Object.assign({ device_id: dev.id }, body) });
     toast(`Started ${session && session.title ? session.title : (KIND_LABELS[body.kind] || 'session')}`, 'success');
-    if (session && typeof session.url === 'string' && session.url) {
+    if (session && session.state === 'error') {
+      toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${session.error || 'viewer failed to start'}`, 'error');
+      if (popup && !popup.closed) { try { popup.close(); } catch (_) { /* ignore */ } }
+      popup = null;
+    } else if (session && typeof session.url === 'string' && session.url) {
       if (inNative) {
         const ok = await nativeInvoke('open_viewer', { url: session.url, title: session.title || 'PhoneGlide Viewer' });
         if (!ok) openSessionUrl(session.url, session.title);
@@ -2441,7 +2445,11 @@ function setupAppsPanel() {
         await api(`/api/devices/${encodeURIComponent(deviceId)}/apps/launch`, {
           method: 'POST', body: { package: app.package },
         });
-        const active = ((state.data && state.data.sessions) || []).find(s => s.device_id === deviceId && s.kind === 'ios-mirror' && (s.state === 'running' || s.state === 'starting'));
+        let active = null;
+        try {
+          const sessRes = await api('/api/sessions');
+          active = ((sessRes && sessRes.sessions) || []).find(s => s.device_id === deviceId && s.kind === 'ios-mirror' && (s.state === 'running' || s.state === 'starting'));
+        } catch (_) { active = null; }
         if (active) {
           toast(`Launched ${appTitle(app)} on the iPhone`, 'success');
           if (active.url) openSessionUrl(active.url, active.title || 'PhoneGlide Viewer');
@@ -2449,8 +2457,12 @@ function setupAppsPanel() {
           const session = await api('/api/sessions', {
             method: 'POST', body: { device_id: deviceId, kind: 'ios-mirror' },
           });
-          toast(`Launched ${appTitle(app)} on the iPhone`, 'success');
-          if (session && session.url) openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+          if (session && session.state === 'error') {
+            toast(`Launched ${appTitle(app)} on the iPhone, but the mirror viewer failed: ${session.error || 'unknown error'}`, 'error');
+          } else {
+            toast(`Launched ${appTitle(app)} on the iPhone`, 'success');
+            if (session && session.url) openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
+          }
         }
       } else {
         await api('/api/sessions', {

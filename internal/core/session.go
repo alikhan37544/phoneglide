@@ -480,29 +480,54 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 	}()
 
 	if waitForViewer {
-		go func() {
-			addr := fmt.Sprintf("127.0.0.1:%d", port)
-			if waitPort(sessionCtx, addr, 25*time.Second) {
-				c.updateSession(id, func(s *model.Session) {
-					if s.State == model.SessionStarting {
-						s.State = model.SessionRunning
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		ready, exited := waitViewerPort(sessionCtx, entry.done, addr, 25*time.Second)
+		if ready {
+			c.updateSession(id, func(s *model.Session) {
+				if s.State == model.SessionStarting {
+					s.State = model.SessionRunning
+				}
+			})
+		} else if !exited && sessionCtx.Err() == nil {
+			c.updateSession(id, func(s *model.Session) {
+				if s.State == model.SessionStarting {
+					s.State = model.SessionError
+					line := output.LastLine()
+					if line == "" {
+						line = "viewer did not start listening in time"
 					}
-				})
-			} else if sessionCtx.Err() == nil {
-				c.updateSession(id, func(s *model.Session) {
-					if s.State == model.SessionStarting {
-						s.State = model.SessionError
-						line := output.LastLine()
-						if line == "" {
-							line = "viewer did not start listening in time"
-						}
-						s.Error = line
-					}
-				})
-				cancel()
-			}
-		}()
+					s.Error = line
+				}
+			})
+			cancel()
+		}
+	}
+	if current, ok := c.GetSession(id); ok {
+		return &current, nil
 	}
 	out := entry.session
 	return &out, nil
+}
+
+func waitViewerPort(ctx context.Context, done <-chan struct{}, addr string, timeout time.Duration) (ready bool, exited bool) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return false, true
+		case <-ctx.Done():
+			return false, true
+		case <-deadline.C:
+			return false, false
+		case <-ticker.C:
+			conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				return true, false
+			}
+		}
+	}
 }
