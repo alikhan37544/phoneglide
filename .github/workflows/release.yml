@@ -138,8 +138,11 @@ jobs:
           mkdir -p build dist
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-arm64 ./cmd/phoneglide
           GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-amd64 ./cmd/phoneglide
-          lipo -create -output build/phoneglide build/phoneglide-arm64 build/phoneglide-amd64
-          file build/phoneglide
+          # Keep the daemon name distinct from the desktop app binary: default
+          # macOS volumes are case-insensitive, so build/PhoneGlide and
+          # build/phoneglide would be the same file.
+          lipo -create -output build/phoneglide-daemon build/phoneglide-arm64 build/phoneglide-amd64
+          file build/phoneglide-daemon
       - name: Build universal desktop shell
         working-directory: desktop
         run: |
@@ -149,7 +152,7 @@ jobs:
           file ../build/PhoneGlide
       - name: Build app bundle, zip, and DMG
         run: |
-          bash packaging/macos/build-app.sh "$VERSION" build/PhoneGlide build/phoneglide desktop/icons/icon.icns dist
+          bash packaging/macos/build-app.sh "$VERSION" build/PhoneGlide build/phoneglide-daemon desktop/icons/icon.icns dist
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
