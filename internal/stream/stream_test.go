@@ -2,14 +2,14 @@ package stream
 
 import "testing"
 
-func TestParamsForAutoAdaptsToBandwidth(t *testing.T) {
+func TestParamsForAutoAdaptsQualityNotResolution(t *testing.T) {
 	slow := ParamsFor(ProfileAuto, 0, 120)
 	fast := ParamsFor(ProfileAuto, 0, 20000)
-	if slow.MaxDim >= fast.MaxDim || slow.Quality >= fast.Quality {
-		t.Fatalf("auto did not scale with bandwidth: slow=%+v fast=%+v", slow, fast)
+	if slow.Quality >= fast.Quality {
+		t.Fatalf("auto quality did not scale with bandwidth: slow=%+v fast=%+v", slow, fast)
 	}
-	if slow.MaxFPS <= 0 || fast.MaxFPS != 0 {
-		t.Fatalf("slow link should cap fps and fast link should not: slow=%+v fast=%+v", slow, fast)
+	if slow.MaxDim != fast.MaxDim || slow.MaxFPS != 0 || fast.MaxFPS != 0 {
+		t.Fatalf("auto should keep resolution/fps stable: slow=%+v fast=%+v", slow, fast)
 	}
 }
 
@@ -28,6 +28,9 @@ func TestParamsForProfiles(t *testing.T) {
 	data := ParamsFor(ProfileDataSaver, 0, 50000)
 	if hi.MaxFPS != 0 || data.MaxFPS <= 0 || data.MaxDim >= hi.MaxDim {
 		t.Fatalf("unexpected profile params: high=%+v data=%+v", hi, data)
+	}
+	if auto := ParamsFor(ProfileAuto, 900, 500); auto.MaxDim != 900 {
+		t.Fatalf("auto should fill viewport: %+v", auto)
 	}
 	if NormalizeProfile("bogus") != ProfileAuto || !ValidProfile("high_fps") {
 		t.Fatal("profile validation mismatch")

@@ -42,34 +42,32 @@ func ParamsFor(profile string, viewport, kbps int) Params {
 	var p Params
 	switch NormalizeProfile(profile) {
 	case ProfileHighFPS:
-		p = Params{MaxDim: 960, Quality: 58, MaxFPS: 0}
+		p = Params{MaxDim: 1280, Quality: 64, MaxFPS: 0}
 	case ProfileBalanced:
-		p = Params{MaxDim: 1440, Quality: 72, MaxFPS: 0}
+		p = Params{MaxDim: 1600, Quality: 74, MaxFPS: 0}
 	case ProfileSharp:
-		p = Params{MaxDim: 2048, Quality: 82, MaxFPS: 0}
+		p = Params{MaxDim: 2048, Quality: 84, MaxFPS: 0}
 	case ProfileDataSaver:
 		p = Params{MaxDim: 640, Quality: 42, MaxFPS: 10}
-	default: // auto
+	default: // auto: stay at the viewer's requested resolution and adapt JPEG
+		// quality to the observed byte rate. Resolution/fps are left alone so
+		// a static or low-motion screen never collapses the picture.
+		quality := 70
 		switch {
 		case kbps <= 0:
-			p = Params{MaxDim: 1280, Quality: 68, MaxFPS: 0}
-		// Caps align with common 20 fps VNC source rates so frames are dropped
-		// in a steady pattern (5 or 10 fps) instead of beating down to half.
-		case kbps < 180:
-			p = Params{MaxDim: 400, Quality: 32, MaxFPS: 5}
-		case kbps < 400:
-			p = Params{MaxDim: 480, Quality: 38, MaxFPS: 5}
-		case kbps < 900:
-			p = Params{MaxDim: 640, Quality: 48, MaxFPS: 10}
-		case kbps < 2200:
-			p = Params{MaxDim: 800, Quality: 56, MaxFPS: 0}
-		case kbps < 5000:
-			p = Params{MaxDim: 1080, Quality: 64, MaxFPS: 0}
-		case kbps < 10000:
-			p = Params{MaxDim: 1440, Quality: 72, MaxFPS: 0}
+			quality = 70
+		case kbps < 200:
+			quality = 58
+		case kbps < 600:
+			quality = 64
+		case kbps < 2000:
+			quality = 70
+		case kbps < 8000:
+			quality = 75
 		default:
-			p = Params{MaxDim: 1920, Quality: 80, MaxFPS: 0}
+			quality = 80
 		}
+		p = Params{MaxDim: 4096, Quality: quality, MaxFPS: 0}
 	}
 	if viewport > 0 {
 		if viewport < 320 {

@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,15 +23,15 @@ import (
 )
 
 type iosStreamControl struct {
-	mu       sync.Mutex
-	profile  string
-	viewport int
-	kbps     int
-	effKbps  int
-	fps      float64
+	mu          sync.Mutex
+	profile     string
+	viewport    int
+	maxDimForce int
+	kbps        int
+	fps         float64
 }
 
-func (c *iosStreamControl) setConfig(profile string, viewport int) {
+func (c *iosStreamControl) setConfig(profile string, viewport, maxDim int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if stream.ValidProfile(profile) {
@@ -42,6 +43,13 @@ func (c *iosStreamControl) setConfig(profile string, viewport int) {
 		}
 		c.viewport = viewport
 	}
+	if maxDim < 0 {
+		maxDim = 0
+	}
+	if maxDim > 4096 {
+		maxDim = 4096
+	}
+	c.maxDimForce = maxDim
 }
 
 func (c *iosStreamControl) setStats(kbps, fps float64) {
@@ -59,26 +67,17 @@ func (c *iosStreamControl) setStats(kbps, fps float64) {
 		c.kbps = int(0.55*float64(c.kbps) + 0.45*kbps)
 	}
 	c.fps = fps
-	// Low byte-rate on a static screen is not a slow link. If the viewer is
-	// decoding at a healthy rate, keep a floor under the adaptive tier so the
-	// picture stays crisp when the screen starts changing again.
-	eff := kbps
-	if fps >= 15 && eff < 2500 {
-		eff = 2500
-	} else if fps >= 8 && eff < 900 {
-		eff = 900
-	}
-	if c.effKbps == 0 {
-		c.effKbps = int(eff)
-	} else {
-		c.effKbps = int(0.55*float64(c.effKbps) + 0.45*eff)
-	}
 }
 
 func (c *iosStreamControl) snapshot() (params stream.Params, profile string, viewport, kbps int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	params = stream.ParamsFor(c.profile, c.viewport, c.effKbps)
+	params = stream.ParamsFor(c.profile, c.viewport, c.kbps)
+	if c.maxDimForce > 0 {
+		// Explicit native-resolution request (viewer 1:1 mode) overrides the
+		// profile's resolution cap while keeping its JPEG quality.
+		params.MaxDim = c.maxDimForce
+	}
 	return params, c.profile, c.viewport, c.kbps
 }
 
@@ -137,6 +136,7 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 				Down     bool    `json:"down"`
 				Profile  string  `json:"profile"`
 				Viewport int     `json:"viewport"`
+				MaxDim   int     `json:"max_dim"`
 				Kbps     float64 `json:"kbps"`
 				FPS      float64 `json:"fps"`
 			}
@@ -158,7 +158,7 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 				_ = client.Pointer(width/2, height/2, 4)
 				_ = client.Pointer(width/2, height/2, 0)
 			case "config":
-				ctrl.setConfig(msg.Profile, msg.Viewport)
+				ctrl.setConfig(msg.Profile, msg.Viewport, msg.MaxDim)
 			case "stats":
 				ctrl.setStats(msg.Kbps, msg.FPS)
 			}
@@ -248,16 +248,19 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 		if sig != lastSig || now.Sub(lastStatus) > time.Second {
 			lastSig, lastStatus = sig, now
 			status, _ := json.Marshal(map[string]any{
-				"type":     "stream",
-				"profile":  profile,
-				"width":    outW,
-				"height":   outH,
-				"max_dim":  params.MaxDim,
-				"quality":  params.Quality,
-				"fps_cap":  params.MaxFPS,
-				"viewport": viewport,
-				"kbps":     kbps,
-				"bytes":    len(frame),
+				"type":          "stream",
+				"profile":       profile,
+				"width":         outW,
+				"height":        outH,
+				"native_width":  width,
+				"native_height": height,
+				"pre_rotated":   runtime.GOOS == "darwin",
+				"max_dim":       params.MaxDim,
+				"quality":       params.Quality,
+				"fps_cap":       params.MaxFPS,
+				"viewport":      viewport,
+				"kbps":          kbps,
+				"bytes":         len(frame),
 			})
 			replace(statuses, status)
 		}

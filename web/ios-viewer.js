@@ -1,8 +1,8 @@
 /* PhoneGlide native iOS mirror viewer.
  * Connects to the local daemon's WebSocket bridge (server-side VNC/libav
  * decode, scaled JPEG frames) so no browser HEVC/WebCodecs support is required.
- * The server adapts resolution, JPEG quality, and frame rate to the measured
- * link bandwidth when the quality selector is on Adaptive.
+ * The server adapts JPEG quality to the measured link and encodes at the
+ * resolution requested by the viewer, so Fit, zoom, and 1:1 native stay crisp.
  */
 (function () {
   'use strict';
@@ -18,6 +18,7 @@
 
   const canvas = document.getElementById('screen');
   const ctx = canvas.getContext('2d', { alpha: false });
+  const stage = document.getElementById('stage');
   const overlay = document.getElementById('overlay');
   const overlaySpinner = document.getElementById('overlay-spinner');
   const overlayTitle = document.getElementById('overlay-title');
@@ -28,6 +29,12 @@
   const homeBtn = document.getElementById('home-btn');
   const fullscreenBtn = document.getElementById('fullscreen-btn');
   const qualitySelect = document.getElementById('quality');
+  const zoomOutBtn = document.getElementById('zoom-out-btn');
+  const zoomInBtn = document.getElementById('zoom-in-btn');
+  const zoomLabel = document.getElementById('zoom-label');
+  const fitBtn = document.getElementById('fit-btn');
+  const nativeBtn = document.getElementById('native-btn');
+  const rotateBtn = document.getElementById('rotate-btn');
 
   const PROFILE_LABELS = {
     auto: 'Adaptive',
@@ -36,6 +43,7 @@
     sharp: 'Sharp',
     data_saver: 'Data saver',
   };
+  const STAGE_PADDING = 36; // 18px on each side
 
   let ws = null;
   let attempts = 0;
@@ -46,16 +54,45 @@
   let pointerDown = false;
   let lastFrameAt = 0;
   let fps = 0;
-  let rotation = 0;
   let deviceId = '';
   let orientationTimer = null;
   let statsTimer = null;
-  let resizeTimer = null;
+  let configTimer = null;
   let bytesInWindow = 0;
   let bwWindowStart = performance.now();
   let kbps = 0;
   let streamInfo = null;
   let lastStatusPaint = 0;
+
+  // View state. Native dimensions are the phone's real framebuffer size.
+  let autoRotation = 0;
+  let manualRotation = null; // null = follow phone orientation
+  let rotation = 0;
+  let preRotated = false;
+  let nativeW = 1125;
+  let nativeH = 2436;
+  let viewMode = 'fit'; // fit | zoom | native
+  let zoom = 1; // multiplier of Fit when viewMode === 'zoom'
+  let currentBitmap = null;
+  let lastConfigJSON = '';
+
+  function normRot(value) {
+    return ((Math.round(value / 90) * 90) % 360 + 360) % 360;
+  }
+
+  function autoBaseRotation() {
+    // macOS serve-vnc pre-rotates frames to upright; Linux/Windows send raw
+    // framebuffer frames and the viewer applies autoRotation itself.
+    return preRotated ? 0 : normRot(autoRotation);
+  }
+
+  function effectiveRotation() {
+    return manualRotation !== null ? normRot(manualRotation) : autoBaseRotation();
+  }
+
+  function rotatedNative() {
+    return (rotation === 90 || rotation === 270) ? { w: nativeH, h: nativeW } : { w: nativeW, h: nativeH };
+  }
 
   function setStatus(state, text) {
     statusEl.dataset.state = state;
@@ -95,7 +132,7 @@
     const dims = streamInfo.width && streamInfo.height ? `${streamInfo.width}×${streamInfo.height}` : '';
     const cap = streamInfo.fps_cap ? ` · ${streamInfo.fps_cap} fps cap` : '';
     deviceSub.textContent = [label, dims].filter(Boolean).join(' · ') + cap;
-    deviceSub.title = `Server-side decode · JPEG quality ${streamInfo.quality} · longest edge ${streamInfo.max_dim}px`;
+    deviceSub.title = `Native ${nativeW}×${nativeH} · encoded ${streamInfo.width}×${streamInfo.height} · JPEG quality ${streamInfo.quality}`;
   }
 
   function wsURL() {
@@ -108,20 +145,65 @@
     try { ws.send(JSON.stringify(obj)); } catch (_) { /* ignore */ }
   }
 
-  function viewportPixels() {
+  function computeLayout() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    const cssMax = Math.max(rect.width || 0, rect.height || 0, 360);
-    return Math.max(360, Math.min(2200, Math.round(cssMax * dpr)));
+    const availW = Math.max(120, stage.clientWidth - STAGE_PADDING);
+    const availH = Math.max(120, stage.clientHeight - STAGE_PADDING);
+    const rn = rotatedNative();
+    const fitScale = Math.min(availW / Math.max(1, rn.w), availH / Math.max(1, rn.h));
+    const nativeMax = Math.max(nativeW, nativeH);
+
+    if (viewMode === 'native') {
+      return {
+        cssW: Math.max(80, rn.w / dpr),
+        cssH: Math.max(80, rn.h / dpr),
+        requestMax: nativeMax,
+        forceMax: nativeMax,
+        dpr,
+      };
+    }
+    const factor = viewMode === 'zoom' ? zoom : 1;
+    const cssW = Math.max(80, rn.w * fitScale * factor);
+    const cssH = Math.max(80, rn.h * fitScale * factor);
+    const requestMax = Math.min(nativeMax, Math.max(360, Math.round(Math.max(cssW, cssH) * dpr)));
+    return { cssW, cssH, requestMax, forceMax: 0, dpr };
   }
 
-  function sendConfig() {
+  function updateZoomChrome() {
+    zoomLabel.textContent = viewMode === 'fit' ? 'Fit' : viewMode === 'native' ? '1:1' : `${Math.round(zoom * 100)}%`;
+    fitBtn.classList.toggle('active', viewMode === 'fit');
+    nativeBtn.classList.toggle('active', viewMode === 'native');
+    const layout = computeLayout();
+    zoomLabel.title = `Displayed ${Math.round(layout.cssW)}×${Math.round(layout.cssH)} CSS px · native ${nativeW}×${nativeH}`;
+  }
+
+  function sendConfigNow() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    send({
+    const layout = computeLayout();
+    const payload = {
       type: 'config',
       profile: (qualitySelect && qualitySelect.value) || 'auto',
-      viewport: viewportPixels(),
-    });
+      viewport: layout.forceMax > 0 ? layout.forceMax : layout.requestMax,
+      max_dim: layout.forceMax,
+    };
+    const key = JSON.stringify(payload);
+    if (key === lastConfigJSON) return;
+    lastConfigJSON = key;
+    send(payload);
+  }
+
+  function scheduleConfig() {
+    if (configTimer) clearTimeout(configTimer);
+    configTimer = setTimeout(() => { configTimer = null; sendConfigNow(); }, 120);
+  }
+
+  function layoutCanvas(redraw) {
+    if (redraw && currentBitmap) drawCurrent();
+    const layout = computeLayout();
+    canvas.style.width = `${layout.cssW}px`;
+    canvas.style.height = `${layout.cssH}px`;
+    updateZoomChrome();
+    scheduleConfig();
   }
 
   function connect() {
@@ -143,14 +225,33 @@
     ws.onopen = () => {
       attempts = 0;
       setStatus('connecting', 'Waiting for video…');
-      sendConfig();
+      lastConfigJSON = '';
+      sendConfigNow();
     };
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
         try {
           const msg = JSON.parse(event.data);
           if (msg && msg.type === 'stream') {
+            const hadNative = streamInfo && streamInfo.native_width === msg.native_width && streamInfo.native_height === msg.native_height;
+            const hadPre = preRotated;
             streamInfo = msg;
+            preRotated = Boolean(msg.pre_rotated);
+            const nw = Number(msg.native_width) || 0;
+            const nh = Number(msg.native_height) || 0;
+            const dimsChanged = nw > 0 && nh > 0 && (nw !== nativeW || nh !== nativeH);
+            if (dimsChanged) {
+              nativeW = nw;
+              nativeH = nh;
+            }
+            if (manualRotation !== null && manualRotation === autoBaseRotation()) manualRotation = null;
+            const nextRotation = effectiveRotation();
+            if (dimsChanged || preRotated !== hadPre || nextRotation !== rotation) {
+              rotation = nextRotation;
+              layoutCanvas(true);
+            } else if (!hadNative) {
+              updateZoomChrome();
+            }
             paintStreamInfo();
           }
         } catch (_) { /* ignore malformed status */ }
@@ -181,33 +282,37 @@
     setTimeout(connect, 1200);
   }
 
-  function drawFrame(bitmap) {
+  // Draw the current decoded bitmap into the canvas using the active rotation.
+  // The canvas backing store always holds the upright (rotated) frame; CSS
+  // size is controlled separately by layoutCanvas() so the view can scale up,
+  // zoom, or show 1:1 native pixels without being tied to the encoded size.
+  function drawCurrent() {
+    const bitmap = currentBitmap;
+    if (!bitmap) return;
     const bw = bitmap.width;
     const bh = bitmap.height;
-    const rot = ((rotation % 360) + 360) % 360;
-    if (rot === 90 || rot === 270) {
-      if (canvas.width !== bh || canvas.height !== bw) { canvas.width = bh; canvas.height = bw; }
-      ctx.save();
-      if (rot === 90) {
-        ctx.translate(bh, 0);
-        ctx.rotate(Math.PI / 2);
-      } else {
-        ctx.translate(0, bw);
-        ctx.rotate(-Math.PI / 2);
-      }
-      ctx.drawImage(bitmap, 0, 0);
-      ctx.restore();
-    } else if (rot === 180) {
-      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
-      ctx.save();
-      ctx.translate(bw, bh);
-      ctx.rotate(Math.PI);
-      ctx.drawImage(bitmap, 0, 0);
-      ctx.restore();
-    } else {
-      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
-      ctx.drawImage(bitmap, 0, 0);
+    const rot = rotation;
+    const swap = rot === 90 || rot === 270;
+    const outW = swap ? bh : bw;
+    const outH = swap ? bw : bh;
+    if (canvas.width !== outW || canvas.height !== outH) {
+      canvas.width = outW;
+      canvas.height = outH;
     }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (rot === 90) {
+      ctx.translate(outW, 0);
+      ctx.rotate(Math.PI / 2);
+    } else if (rot === 180) {
+      ctx.translate(outW, outH);
+      ctx.rotate(Math.PI);
+    } else if (rot === 270) {
+      ctx.translate(0, outH);
+      ctx.rotate(-Math.PI / 2);
+    }
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.restore();
   }
 
   async function pumpFrames() {
@@ -217,8 +322,12 @@
       pendingBlob = null;
       try {
         const bitmap = await createImageBitmap(blob);
-        drawFrame(bitmap);
-        bitmap.close();
+        if (currentBitmap) currentBitmap.close();
+        currentBitmap = bitmap;
+        const prevW = canvas.width;
+        const prevH = canvas.height;
+        drawCurrent();
+        if (canvas.width !== prevW || canvas.height !== prevH) layoutCanvas(false);
         const now = performance.now();
         if (lastFrameAt) {
           const instant = 1000 / Math.max(1, now - lastFrameAt);
@@ -238,11 +347,18 @@
     const rect = canvas.getBoundingClientRect();
     const dx = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
     const dy = Math.min(1, Math.max(0, (event.clientY - rect.top) / Math.max(1, rect.height)));
-    const rot = ((rotation % 360) + 360) % 360;
-    // Display-space coordinates -> raw framebuffer coordinates expected by serve-vnc.
-    if (rot === 90) return { x: dy, y: 1 - dx };
-    if (rot === 180) return { x: 1 - dx, y: 1 - dy };
-    if (rot === 270) return { x: 1 - dy, y: dx };
+    // Display-space coordinates -> upright frame coordinates expected by
+    // serve-vnc. Only the manual rotate offset is undone here: serve-vnc
+    // itself maps upright frame coordinates to device display coordinates
+    // using the phone's orientation (including on Linux where the RFB frame
+    // is still raw, which is why sending raw coordinates broke rotated input).
+    // Pointer offset between the upright frame and what is on screen. On
+    // Linux/Windows the RFB frame is raw, so subtract the phone orientation
+    // that serve-vnc will apply itself when converting to touch coordinates.
+    const off = preRotated ? rotation : normRot(rotation - autoRotation);
+    if (off === 90) return { x: dy, y: 1 - dx };
+    if (off === 180) return { x: 1 - dx, y: 1 - dy };
+    if (off === 270) return { x: 1 - dy, y: dx };
     return { x: dx, y: dy };
   }
 
@@ -252,8 +368,17 @@
       const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/orientation?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
-      const next = Number(data && data.rotation) || 0;
-      if (next !== rotation) rotation = next;
+      const next = normRot(Number(data && data.rotation) || 0);
+      if (next !== autoRotation) {
+        autoRotation = next;
+        if (manualRotation !== null && manualRotation === autoBaseRotation()) manualRotation = null;
+        const nextRotation = effectiveRotation();
+        if (nextRotation !== rotation) {
+          rotation = nextRotation;
+          if (currentBitmap) drawCurrent();
+          layoutCanvas(false);
+        }
+      }
     } catch (_) { /* keep previous rotation */ }
   }
 
@@ -279,7 +404,7 @@
       const value = settings && settings.mirror_quality;
       if (value && PROFILE_LABELS[value]) {
         qualitySelect.value = value;
-        sendConfig();
+        sendConfigNow();
       }
     } catch (_) { /* default to auto */ }
   }
@@ -297,11 +422,50 @@
   if (qualitySelect) {
     qualitySelect.addEventListener('change', () => {
       const value = qualitySelect.value || 'auto';
-      sendConfig();
+      sendConfigNow();
       saveQualitySetting(value);
-      try { qualitySelect.blur(); canvas.focus(); } catch (_) { /* ignore */ }
+      try { qualitySelect.blur(); } catch (_) { /* ignore */ }
     });
   }
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    if (mode !== 'zoom') zoom = 1;
+    layoutCanvas(true);
+  }
+
+  function zoomStep(direction) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rn = rotatedNative();
+    const availW = Math.max(120, stage.clientWidth - STAGE_PADDING);
+    const availH = Math.max(120, stage.clientHeight - STAGE_PADDING);
+    const fitScale = Math.min(availW / Math.max(1, rn.w), availH / Math.max(1, rn.h));
+    let currentZoom = 1;
+    if (viewMode === 'zoom') {
+      currentZoom = zoom;
+    } else if (viewMode === 'native') {
+      // Native CSS max is max(rn)/dpr; fit CSS max is max(rn)*fitScale.
+      currentZoom = 1 / Math.max(0.05, dpr * fitScale);
+    }
+    const next = Math.max(0.25, Math.min(4, currentZoom * (direction > 0 ? 1.25 : 0.8)));
+    viewMode = 'zoom';
+    zoom = next;
+    layoutCanvas(true);
+  }
+
+  fitBtn.addEventListener('click', () => setViewMode('fit'));
+  nativeBtn.addEventListener('click', () => setViewMode('native'));
+  zoomInBtn.addEventListener('click', () => zoomStep(1));
+  zoomOutBtn.addEventListener('click', () => zoomStep(-1));
+  rotateBtn.addEventListener('click', () => {
+    const base = autoBaseRotation();
+    const next = normRot(rotation + 90);
+    // Cycling back to the phone's own orientation resumes auto-rotation.
+    manualRotation = next === base ? null : next;
+    rotation = next;
+    if (currentBitmap) drawCurrent();
+    layoutCanvas(false);
+  });
 
   function buttonMask(event) {
     if (event.buttons !== undefined && event.buttons !== 0) {
@@ -394,8 +558,7 @@
   });
 
   window.addEventListener('resize', () => {
-    if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(sendConfig, 180);
+    layoutCanvas(false);
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -424,11 +587,14 @@
     closedByUser = true;
     if (orientationTimer) clearInterval(orientationTimer);
     if (statsTimer) clearInterval(statsTimer);
-    if (resizeTimer) clearTimeout(resizeTimer);
+    if (configTimer) clearTimeout(configTimer);
+    if (currentBitmap) { try { currentBitmap.close(); } catch (_) { /* ignore */ } }
     if (ws) { try { ws.close(); } catch (_) { /* ignore */ } }
   });
 
   deviceSub.textContent = 'Server-side decode · works without HEVC';
+  rotation = effectiveRotation();
+  layoutCanvas(false);
   loadQualitySetting();
   startOrientation();
   connect();
