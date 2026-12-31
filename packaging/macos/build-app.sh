@@ -15,7 +15,7 @@ trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/PhoneGlide.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$DESKTOP_BIN" "$APP/Contents/MacOS/PhoneGlide"
-install -m 755 "$DAEMON_BIN" "$APP/Contents/MacOS/phoneglide"
+install -m 755 "$DAEMON_BIN" "$APP/Contents/MacOS/phoneglide-daemon"
 install -m 644 "$ICON" "$APP/Contents/Resources/icon.icns"
 sed "s|__VERSION__|$VERSION|g" "$SCRIPT_DIR/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"

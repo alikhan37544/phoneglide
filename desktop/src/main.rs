@@ -231,12 +231,22 @@ fn tcp_reachable(host: &str, port: u16, timeout: Duration) -> bool {
     false
 }
 
-fn daemon_file_name() -> &'static str {
+/// Daemon executable names to look for, in order. macOS app bundles use
+/// `phoneglide-daemon` because the bundle's main executable is `PhoneGlide`
+/// and default APFS volumes are case-insensitive; plain `phoneglide` remains
+/// as a fallback for Homebrew/CLI installs.
+fn daemon_names() -> &'static [&'static str] {
     if cfg!(windows) {
-        "phoneglide.exe"
+        &["phoneglide.exe"]
+    } else if cfg!(target_os = "macos") {
+        &["phoneglide-daemon", "phoneglide"]
     } else {
-        "phoneglide"
+        &["phoneglide"]
     }
+}
+
+fn daemon_file_name() -> &'static str {
+    daemon_names()[0]
 }
 
 fn path_is_file(path: &Path) -> bool {
@@ -246,25 +256,29 @@ fn path_is_file(path: &Path) -> bool {
 /// Locate the Go daemon binary in the documented order:
 /// PHONEGLIDE_BIN, next to the desktop executable, PATH, then dev checkouts.
 fn find_daemon_binary() -> Option<PathBuf> {
+    let names = daemon_names();
     if let Ok(raw) = env::var("PHONEGLIDE_BIN") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let candidate = PathBuf::from(trimmed);
             if candidate.is_dir() {
-                return Some(candidate.join(daemon_file_name()));
+                return names
+                    .iter()
+                    .map(|name| candidate.join(name))
+                    .find(|path| path_is_file(path));
             }
             return Some(candidate);
         }
     }
 
-    let exe_name = daemon_file_name();
-
     // 1. Next to the current executable (sidecar layout).
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join(exe_name);
-            if path_is_file(&candidate) {
-                return Some(candidate);
+            for name in names {
+                let candidate = dir.join(name);
+                if path_is_file(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -272,9 +286,11 @@ fn find_daemon_binary() -> Option<PathBuf> {
     // 2. On PATH.
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
-            let candidate = dir.join(exe_name);
-            if path_is_file(&candidate) {
-                return Some(candidate);
+            for name in names {
+                let candidate = dir.join(name);
+                if path_is_file(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -283,25 +299,24 @@ fn find_daemon_binary() -> Option<PathBuf> {
     //    Cargo target directory when launched with `cargo run`).
     let mut candidates: Vec<PathBuf> = Vec::new();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    candidates.push(manifest_dir.join("bin").join(exe_name));
-    candidates.push(manifest_dir.join("..").join("bin").join(exe_name));
-    candidates.push(manifest_dir.join("..").join("..").join("bin").join(exe_name));
+    let mut add_dev = |dir: PathBuf| {
+        for name in names {
+            candidates.push(dir.join("bin").join(name));
+        }
+    };
+    add_dev(manifest_dir.clone());
+    add_dev(manifest_dir.join(".."));
+    add_dev(manifest_dir.join("..").join(".."));
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("..").join("..").join("bin").join(exe_name));
-            candidates.push(
-                dir.join("..")
-                    .join("..")
-                    .join("..")
-                    .join("bin")
-                    .join(exe_name),
-            );
+            add_dev(dir.join("..").join(".."));
+            add_dev(dir.join("..").join("..").join(".."));
         }
     }
     if let Ok(cwd) = env::current_dir() {
-        candidates.push(cwd.join("..").join("bin").join(exe_name));
-        candidates.push(cwd.join("..").join("..").join("bin").join(exe_name));
-        candidates.push(cwd.join("bin").join(exe_name));
+        add_dev(cwd.join(".."));
+        add_dev(cwd.join("..").join(".."));
+        add_dev(cwd);
     }
     candidates
         .into_iter()

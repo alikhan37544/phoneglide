@@ -89,7 +89,10 @@ The shell looks for the Go daemon in this order:
    current directory).
 
 For a self-contained distribution, copy the daemon binary next to the desktop
-binary/app executable:
+binary/app executable. On macOS app bundles the daemon is named
+`phoneglide-daemon` (because `PhoneGlide` and `phoneglide` collide on the
+default case-insensitive filesystem); plain `phoneglide` on PATH is still
+accepted as a fallback.
 
 ```sh
 # Linux/macOS release layout
