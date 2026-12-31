@@ -1,0 +1,508 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"os/exec"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/alikhan37544/phoneglide/internal/model"
+)
+
+type ringBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (r *ringBuffer) Write(p []byte) (int, error) {
+	const max = 16 * 1024
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.buf.Len()+len(p) > max {
+		data := append(r.buf.Bytes(), p...)
+		if len(data) > max {
+			data = data[len(data)-max:]
+		}
+		r.buf.Reset()
+		r.buf.Write(data)
+	} else {
+		r.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (r *ringBuffer) LastLine() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	text := strings.TrimSpace(r.buf.String())
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			if len(line) > 500 {
+				line = line[:500] + "…"
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+type sessionEntry struct {
+	session model.Session
+	cancel  context.CancelFunc
+	done    chan struct{}
+	output  *ringBuffer
+	cmd     *exec.Cmd
+}
+
+func newSessionID() string {
+	buf := make([]byte, 4)
+	_, _ = rand.Read(buf)
+	return "s-" + hex.EncodeToString(buf)
+}
+
+func (c *Core) ListSessions() []model.Session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]model.Session, 0, len(c.sessions))
+	for _, e := range c.sessions {
+		out = append(out, e.session)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (c *Core) GetSession(id string) (model.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.sessions[id]
+	if !ok {
+		return model.Session{}, false
+	}
+	return e.session, true
+}
+
+func (c *Core) updateSession(id string, fn func(*model.Session)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.sessions[id]; ok {
+		fn(&e.session)
+	}
+}
+
+func (c *Core) StopSession(id string) error {
+	c.mu.Lock()
+	e, ok := c.sessions[id]
+	if !ok {
+		c.mu.Unlock()
+		return fmt.Errorf("session %q not found", id)
+	}
+	done := e.done
+	cancel := e.cancel
+	c.mu.Unlock()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		return errors.New("session did not stop in time")
+	}
+	return nil
+}
+
+func (c *Core) pruneSessionsLocked() {
+	if len(c.sessions) <= 40 {
+		return
+	}
+	ended := make([]model.Session, 0)
+	for _, e := range c.sessions {
+		if e.session.State == model.SessionExited || e.session.State == model.SessionError {
+			ended = append(ended, e.session)
+		}
+	}
+	sort.Slice(ended, func(i, j int) bool {
+		ai, aj := ended[i].CreatedAt, ended[j].CreatedAt
+		return ai.Before(aj)
+	})
+	for len(c.sessions) > 40 && len(ended) > 0 {
+		delete(c.sessions, ended[0].ID)
+		ended = ended[1:]
+	}
+}
+
+func (c *Core) Close() {
+	c.mu.Lock()
+	c.closed = true
+	entries := make([]*sessionEntry, 0, len(c.sessions))
+	for _, e := range c.sessions {
+		entries = append(entries, e)
+	}
+	c.mu.Unlock()
+	for _, e := range entries {
+		e.cancel()
+	}
+	for _, e := range entries {
+		select {
+		case <-e.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (c *Core) StartSession(ctx context.Context, req model.SessionRequest) (*model.Session, error) {
+	if req.DeviceID == "" {
+		return nil, errors.New("device_id is required")
+	}
+	dev, err := c.deviceByID(ctx, req.DeviceID)
+	if err != nil {
+		return nil, err
+	}
+	if dev.State != model.StateOnline {
+		return nil, fmt.Errorf("device is %s; accept the debugging/trust prompt on the phone", dev.State)
+	}
+	if req.Kind == "" {
+		req.Kind = model.KindMirror
+	}
+	f := c.features()
+	if req.Kind == model.KindMirror && dev.Driver == model.DriverIOS {
+		// Resolve the iOS mirror strategy: CoreDevice on iOS 27+ when enabled,
+		// AirPlay otherwise.
+		if iosSupportsCoreDevice(dev.OS) && f.IOSCoreDevice {
+			req.Kind = model.KindIOSMirror
+		} else {
+			req.Kind = model.KindAirPlay
+		}
+	}
+	if !f.Mirror {
+		return nil, errors.New("mirroring is disabled in Settings → Features")
+	}
+	if !f.Audio {
+		req.Options.NoAudio = true
+	}
+	switch dev.Driver {
+	case model.DriverAndroid:
+		return c.startAndroidSession(req, dev)
+	case model.DriverIOS:
+		return c.startIOSSession(req, dev)
+	default:
+		return nil, fmt.Errorf("unsupported driver %q", dev.Driver)
+	}
+}
+
+func iosSupportsCoreDevice(osName string) bool {
+	version := strings.TrimPrefix(osName, "iOS ")
+	parts := strings.Split(version, ".")
+	if len(parts) == 0 {
+		return false
+	}
+	var major int
+	_, _ = fmt.Sscanf(parts[0], "%d", &major)
+	return major >= 27
+}
+
+func clampInt(v, min, max, def int) int {
+	if v == 0 {
+		return def
+	}
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+func defaultTitle(dev model.Device, req model.SessionRequest) string {
+	base := req.Title
+	if base == "" {
+		switch req.Kind {
+		case model.KindApp:
+			base = req.Package
+		default:
+			base = dev.Name
+		}
+	}
+	if !strings.HasPrefix(base, "PhoneGlide") {
+		base = "PhoneGlide — " + base
+	}
+	return base
+}
+
+func buildAndroidArgs(dev model.Device, req model.SessionRequest) ([]string, error) {
+	if dev.Capabilities.Mirror == false {
+		return nil, errors.New("device does not support mirroring in its current state")
+	}
+	title := defaultTitle(dev, req)
+	args := []string{"-s", dev.Serial, "--window-title", title}
+	opts := req.Options
+	if opts.AlwaysOnTop {
+		args = append(args, "--always-on-top")
+	}
+	if opts.NoAudio {
+		args = append(args, "--no-audio")
+	}
+	if opts.Fullscreen {
+		args = append(args, "-f")
+	}
+	if opts.MaxSize > 0 {
+		args = append(args, fmt.Sprintf("--max-size=%d", clampInt(opts.MaxSize, 256, 7680, 0)))
+	}
+	if br := strings.TrimSpace(opts.BitRate); br != "" && len(br) <= 12 {
+		args = append(args, "--video-bit-rate="+br)
+	}
+	switch req.Kind {
+	case model.KindMirror:
+		if opts.TurnScreenOff {
+			args = append(args, "--turn-screen-off")
+		}
+		if opts.StayAwake {
+			args = append(args, "--stay-awake")
+		}
+		return args, nil
+	case model.KindApp:
+		if !dev.Capabilities.MultiWindow {
+			return nil, errors.New("multi-window app mode needs Android 10+ virtual display support")
+		}
+		if !ValidPackage(req.Package) {
+			return nil, errors.New("a valid Android package name is required")
+		}
+		w := clampInt(req.Width, 320, 7680, 1280)
+		h := clampInt(req.Height, 320, 7680, 900)
+		dpi := clampInt(req.DPI, 72, 640, 160)
+		args = append(args,
+			fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi),
+			"--flex-display",
+			"--start-app="+req.Package,
+			"--keep-active",
+			"--no-vd-system-decorations",
+		)
+		return args, nil
+	case model.KindDesktop:
+		if !dev.Capabilities.VirtualDisplay {
+			return nil, errors.New("virtual displays need Android 10+")
+		}
+		w := clampInt(req.Width, 320, 7680, 1600)
+		h := clampInt(req.Height, 320, 7680, 1000)
+		dpi := clampInt(req.DPI, 72, 640, 160)
+		args = append(args,
+			fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi),
+			"--flex-display",
+			"--keep-active",
+		)
+		return args, nil
+	case model.KindIOSMirror, model.KindAirPlay:
+		return nil, fmt.Errorf("session kind %q is not supported on Android", req.Kind)
+	default:
+		return nil, fmt.Errorf("unsupported session kind %q", req.Kind)
+	}
+}
+
+func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
+	if c.android.Scrcpy == "" {
+		return nil, errors.New("scrcpy is not installed or not on PATH; install scrcpy 5.x")
+	}
+	f := c.features()
+	if req.Kind == model.KindApp && !f.MultiWindow {
+		return nil, errors.New("multi-window app mode is disabled in Settings → Features")
+	}
+	if req.Kind == model.KindDesktop && (!f.MultiWindow || !f.VirtualDisplay) {
+		return nil, errors.New("desktop virtual displays are disabled in Settings → Features")
+	}
+	args, err := buildAndroidArgs(dev, req)
+	if err != nil {
+		return nil, err
+	}
+	if !f.Control {
+		args = append(args, "--no-control")
+	}
+	return c.startProcess(dev, req, c.android.Scrcpy, args, "", 0, false)
+}
+
+func (c *Core) activeSessionFor(deviceID, kind string) (model.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.sessions {
+		if e.session.DeviceID == deviceID && e.session.Kind == kind && (e.session.State == model.SessionStarting || e.session.State == model.SessionRunning) {
+			return e.session, true
+		}
+	}
+	return model.Session{}, false
+}
+
+func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
+	if existing, ok := c.activeSessionFor(dev.ID, req.Kind); ok {
+		return nil, fmt.Errorf("an iOS %s session is already active for this phone (%s); close it before starting another", req.Kind, existing.ID)
+	}
+	f := c.features()
+	switch req.Kind {
+	case model.KindIOSMirror:
+		if !f.IOSCoreDevice {
+			return nil, errors.New("iOS CoreDevice mirroring is disabled in Settings → Features")
+		}
+		if !iosSupportsCoreDevice(dev.OS) {
+			return nil, errors.New("iOS CoreDevice mirroring requires iOS 27 or later")
+		}
+		port, err := freePort()
+		if err != nil {
+			return nil, errors.New("could not allocate a local viewer port")
+		}
+		bin, args, err := c.ios.MirrorCommand(dev.Serial, port, req.Options.NoAudio)
+		if err != nil {
+			return nil, err
+		}
+		url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+		return c.startProcess(dev, req, bin, args, url, port, true)
+	case model.KindAirPlay:
+		if !f.AirPlay {
+			return nil, errors.New("AirPlay mirroring is disabled in Settings → Features")
+		}
+		title := defaultTitle(dev, req)
+		bin, args, err := c.ios.AirPlayCommand(title)
+		if err != nil {
+			return nil, err
+		}
+		return c.startProcess(dev, req, bin, args, "", 0, false)
+	default:
+		return nil, fmt.Errorf("session kind %q is not supported on iOS; use mirror (resolved automatically), ios-mirror, or airplay", req.Kind)
+	}
+}
+
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port, nil
+}
+
+func waitPort(ctx context.Context, addr string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false
+}
+
+func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin string, args []string, url string, port int, waitForViewer bool) (*model.Session, error) {
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(sessionCtx, bin, args...)
+	output := &ringBuffer{}
+	cmd.Stdout, cmd.Stderr = output, output
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("could not start %s: %w", bin, err)
+	}
+	now := time.Now()
+	title := defaultTitle(dev, req)
+	if req.Kind == model.KindAirPlay {
+		title = "PhoneGlide — AirPlay"
+	}
+	entry := &sessionEntry{
+		session: model.Session{
+			ID:        newSessionID(),
+			DeviceID:  dev.ID,
+			Driver:    dev.Driver,
+			Kind:      req.Kind,
+			Title:     title,
+			Package:   req.Package,
+			State:     model.SessionStarting,
+			PID:       cmd.Process.Pid,
+			URL:       url,
+			Port:      port,
+			CreatedAt: now,
+		},
+		cancel: cancel,
+		done:   make(chan struct{}),
+		output: output,
+		cmd:    cmd,
+	}
+	if !waitForViewer {
+		entry.session.State = model.SessionRunning
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		cancel()
+		return nil, errors.New("daemon is shutting down")
+	}
+	c.sessions[entry.session.ID] = entry
+	c.pruneSessionsLocked()
+	c.mu.Unlock()
+
+	id := entry.session.ID
+	go func() {
+		err := cmd.Wait()
+		ended := time.Now()
+		c.mu.Lock()
+		e, ok := c.sessions[id]
+		if ok {
+			e.session.EndedAt = &ended
+			if sessionCtx.Err() != nil {
+				e.session.State = model.SessionExited
+				e.session.Error = ""
+			} else if err != nil {
+				e.session.State = model.SessionError
+				line := output.LastLine()
+				if line == "" {
+					line = err.Error()
+				}
+				e.session.Error = line
+			} else {
+				e.session.State = model.SessionExited
+			}
+		}
+		c.mu.Unlock()
+		close(entry.done)
+	}()
+
+	if waitForViewer {
+		go func() {
+			addr := fmt.Sprintf("127.0.0.1:%d", port)
+			if waitPort(sessionCtx, addr, 25*time.Second) {
+				c.updateSession(id, func(s *model.Session) {
+					if s.State == model.SessionStarting {
+						s.State = model.SessionRunning
+					}
+				})
+			} else if sessionCtx.Err() == nil {
+				c.updateSession(id, func(s *model.Session) {
+					if s.State == model.SessionStarting {
+						s.State = model.SessionError
+						line := output.LastLine()
+						if line == "" {
+							line = "viewer did not start listening in time"
+						}
+						s.Error = line
+					}
+				})
+				cancel()
+			}
+		}()
+	}
+	out := entry.session
+	return &out, nil
+}

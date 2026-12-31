@@ -1,6 +1,6 @@
 # PhoneGlide HTTP API
 
-Base URL: `http://127.0.0.1:8765`
+Base URL: `http://127.0.0.1:17665`
 
 Every `/api/*` request requires the token from `<config>/phoneglide/token` (or the `token` query parameter used by `phoneglide serve --open`), either as:
 
@@ -87,6 +87,54 @@ Returns everything the UI needs to render:
 
 Forces device rediscovery and returns the same shape as `/api/state`.
 
+## Settings / feature toggles
+
+Every major feature can be turned on or off globally. Disabled features are removed from each device's `capabilities` and rejected by the corresponding endpoints, so clients can simply render from capabilities.
+
+### `GET /api/settings`
+
+Returns the persisted settings:
+
+```json
+{
+  "features": {
+    "mirror": true,
+    "control": true,
+    "multi_window": true,
+    "virtual_display": true,
+    "apps": true,
+    "files": true,
+    "clipboard": true,
+    "audio": true,
+    "screenshots": true,
+    "wireless": true,
+    "bluetooth": true,
+    "ios_coredevice": true,
+    "airplay": true
+  }
+}
+```
+
+### `PATCH /api/settings`
+
+Body: `{"features":{"control":false,"multi_window":false}}` (partial; unknown names return 400). Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
+
+Feature enforcement:
+
+- `mirror` gates mirror/app/desktop/AirPlay session starts.
+- `control` adds `--no-control` to Android scrcpy sessions.
+- `multi_window` gates Android app windows and desktop virtual displays.
+- `virtual_display` gates virtual-display sessions.
+- `apps` gates the app drawer, app launching and iOS CoreDevice app list.
+- `files` gates all file endpoints.
+- `clipboard` gates clipboard endpoints.
+- `audio` forces `--no-audio`/no audio on sessions.
+- `screenshots` gates the screenshot endpoint.
+- `wireless` gates direct wireless connect, pairing and Bluetooth-to-ADB bootstrap.
+- `bluetooth` gates Bluetooth scan/pair/connect.
+- `ios_coredevice` gates iOS 27+ mirror, apps, clipboard and screenshots; when off, iOS mirror falls back to `airplay` if enabled.
+- `airplay` gates UxPlay sessions.
+
 ## Devices
 
 ### `GET /api/devices/{id}`
@@ -95,7 +143,19 @@ Returns a single `Device` plus `"detail"` with driver-specific key/values.
 
 ### `GET /api/devices/{id}/apps`
 
-Returns `{"apps": [App...]}`. Android lists third-party packages plus optional `?all=1` for system apps.
+Returns `{"apps": [App...]}`. Android lists third-party packages (or all with `?all=1`) via `pm list packages`. iOS 27+ lists installed apps via CoreDevice (`pymobiledevice3 developer core-device list-apps`); without `all=1`, user apps are preferred.
+
+### `POST /api/devices/{id}/apps/launch`
+
+Body: `{"package":"org.mozilla.firefox"}`. Brings the app to the foreground on the phone itself. Android uses a launcher intent (`monkey`); iOS uses CoreDevice `launch-application`. Returns `{"ok":true,"message":"..."}`. Does not create a desktop window; use `POST /api/sessions` with `kind:"app"` for Android app windows.
+
+### `GET /api/devices/{id}/clipboard`
+
+Returns `{"text":"..."}`. Implemented for iOS 27+ via CoreDevice pasteboard; Android returns 400/501 until a companion helper is added.
+
+### `POST /api/devices/{id}/clipboard`
+
+Body `{"text":"..."}`. Implemented for iOS 27+ via CoreDevice pasteboard; Android unsupported over ADB.
 
 ### `POST /api/devices/{id}/sessions` — preferred alias for launching a session
 

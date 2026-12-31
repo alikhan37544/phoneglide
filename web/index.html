@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhoneGlide — One desktop, every phone</title>
+  <meta name="description" content="PhoneGlide local web UI: mirror phones, open Android apps in their own windows, browse files, and manage connections.">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#FFD23F">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to content</a>
+  <div class="bg-blobs" aria-hidden="true">
+    <span class="blob blob-coral"></span>
+    <span class="blob blob-sky"></span>
+    <span class="blob blob-yellow"></span>
+    <span class="blob blob-lime"></span>
+    <span class="blob blob-pink"></span>
+  </div>
+  <div id="app" class="app-root">
+    <div class="boot-screen">
+      <div class="boot-title">PHONEGLIDE</div>
+      <div class="boot-row"><span class="spinner" aria-hidden="true"></span><span>Warming up the glider…</span></div>
+    </div>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+  <div id="modal-root"></div>
+  <noscript>
+    <div class="noscript">PhoneGlide needs JavaScript to run its local web UI.</div>
+  </noscript>
+  <script src="app.js" defer></script>
+</body>
+</html>

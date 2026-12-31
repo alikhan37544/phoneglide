@@ -1,0 +1,150 @@
+// Package settings persists optional PhoneGlide feature switches.
+package settings
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+)
+
+// Features controls which capabilities PhoneGlide advertises and starts.
+// Everything defaults to enabled; users can turn individual features off.
+type Features struct {
+	Mirror         bool `json:"mirror"`
+	Control        bool `json:"control"`
+	MultiWindow    bool `json:"multi_window"`
+	VirtualDisplay bool `json:"virtual_display"`
+	Apps           bool `json:"apps"`
+	Files          bool `json:"files"`
+	Clipboard      bool `json:"clipboard"`
+	Audio          bool `json:"audio"`
+	Screenshots    bool `json:"screenshots"`
+	Wireless       bool `json:"wireless"`
+	Bluetooth      bool `json:"bluetooth"`
+	IOSCoreDevice  bool `json:"ios_coredevice"`
+	AirPlay        bool `json:"airplay"`
+}
+
+func DefaultFeatures() Features {
+	return Features{
+		Mirror: true, Control: true, MultiWindow: true, VirtualDisplay: true,
+		Apps: true, Files: true, Clipboard: true, Audio: true, Screenshots: true,
+		Wireless: true, Bluetooth: true, IOSCoreDevice: true, AirPlay: true,
+	}
+}
+
+type Settings struct {
+	Features Features `json:"features"`
+}
+
+var featureNames = map[string]func(*Features) *bool{
+	"mirror":          func(f *Features) *bool { return &f.Mirror },
+	"control":         func(f *Features) *bool { return &f.Control },
+	"multi_window":    func(f *Features) *bool { return &f.MultiWindow },
+	"virtual_display": func(f *Features) *bool { return &f.VirtualDisplay },
+	"apps":            func(f *Features) *bool { return &f.Apps },
+	"files":           func(f *Features) *bool { return &f.Files },
+	"clipboard":       func(f *Features) *bool { return &f.Clipboard },
+	"audio":           func(f *Features) *bool { return &f.Audio },
+	"screenshots":     func(f *Features) *bool { return &f.Screenshots },
+	"wireless":        func(f *Features) *bool { return &f.Wireless },
+	"bluetooth":       func(f *Features) *bool { return &f.Bluetooth },
+	"ios_coredevice":  func(f *Features) *bool { return &f.IOSCoreDevice },
+	"airplay":         func(f *Features) *bool { return &f.AirPlay },
+}
+
+func FeatureNames() []string {
+	names := make([]string, 0, len(featureNames))
+	for name := range featureNames {
+		names = append(names, name)
+	}
+	return names
+}
+
+type Store struct {
+	path string
+	mu   sync.Mutex
+	cur  Settings
+}
+
+func NewStore(path string) *Store {
+	s := &Store{path: path, cur: Settings{Features: DefaultFeatures()}}
+	s.load()
+	return s
+}
+
+func (s *Store) load() {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return
+	}
+	loaded := Settings{Features: DefaultFeatures()}
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return
+	}
+	// Preserve defaults for fields missing from a hand-edited file: unmarshal
+	// into the defaults first, then merge only keys that were present.
+	var raw struct {
+		Features map[string]json.RawMessage `json:"features"`
+	}
+	if err := json.Unmarshal(data, &raw); err == nil && raw.Features != nil {
+		features := DefaultFeatures()
+		for name, value := range raw.Features {
+			fn, ok := featureNames[strings.ToLower(name)]
+			if !ok {
+				continue
+			}
+			var b bool
+			if err := json.Unmarshal(value, &b); err == nil {
+				*fn(&features) = b
+			}
+		}
+		loaded.Features = features
+	}
+	s.cur = loaded
+}
+
+func (s *Store) Get() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur
+}
+
+// Update applies a partial feature map. Unknown names are rejected so typos
+// do not silently do nothing.
+func (s *Store) Update(updates map[string]bool) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cur
+	for name, value := range updates {
+		fn, ok := featureNames[strings.ToLower(strings.TrimSpace(name))]
+		if !ok {
+			return s.cur, fmt.Errorf("unknown feature %q", name)
+		}
+		*fn(&next.Features) = value
+	}
+	if err := s.saveLocked(next); err != nil {
+		return s.cur, err
+	}
+	s.cur = next
+	return s.cur, nil
+}
+
+func (s *Store) saveLocked(value Settings) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return errors.New("cannot encode settings")
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return errors.New("cannot write settings")
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return errors.New("cannot save settings")
+	}
+	return nil
+}

@@ -1,0 +1,26 @@
+[package]
+name = "phoneglide-desktop"
+version = "0.1.0"
+description = "PhoneGlide native desktop shell"
+authors = ["PhoneGlide"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[[bin]]
+name = "phoneglide-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = ["custom-protocol"]
+# Embeds the local frontendDist assets so plain `cargo build` produces a
+# standalone binary without needing the Tauri CLI.
+custom-protocol = ["tauri/custom-protocol"]

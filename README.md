@@ -18,7 +18,7 @@ No cloud account is required. The daemon listens only on localhost and authentic
   - USB (ADB / usbmuxd)
   - Wireless debugging over the same Wi-Fi (mDNS discovery, pairing code, `adb connect`)
   - Bluetooth-assisted bootstrap for the phone's Bluetooth hotspot/tethering (Linux/BlueZ + NetworkManager)
-- **Device tools** — app drawer, launch app in its own window, file browser and transfer, clipboard commands, screenshots.
+- **Device tools** — app drawer, launch app in its own window, file browser and transfer, screenshots. Clipboard sync and notification mirroring are roadmap items (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 - **Local web UI** — open as many workspace panels as you like; native mirroring/app windows are spawned by the daemon.
 - **CLI and HTTP API** — scriptable from the terminal.
 
@@ -37,7 +37,7 @@ make build
 ./bin/phoneglide serve --open
 ```
 
-Then open <http://127.0.0.1:8765>. The tokenized URL opens automatically from `--open`.
+Then open <http://127.0.0.1:17665>. The tokenized URL opens automatically from `--open`.
 
 CLI examples:
 
@@ -45,11 +45,13 @@ CLI examples:
 phoneglide devices
 phoneglide mirror android:192.168.1.8:43965
 phoneglide app android:192.168.1.8:43965 org.mozilla.firefox
+phoneglide desktop android:192.168.1.8:43965
 phoneglide apps android:192.168.1.8:43965
 phoneglide connect-wifi 192.168.1.8:43965
 phoneglide pair-wifi 192.168.1.8:37123 123456
 phoneglide bt status
 phoneglide sessions
+phoneglide stop <session-id>
 ```
 
 ## Android setup
@@ -72,12 +74,25 @@ Virtual displays/app windows need Android 10+; audio forwarding needs Android 11
 - AirPlay fallback for older iPhones requires `uxplay`; it is passive (no remote control) and cannot show DRM video.
 - Notifications, SMS/iMessage reading, and persistent background sync are not possible for third-party iOS apps. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## Native desktop app
+
+The browser UI can also run inside a native **Tauri 2** shell on Linux, Windows, and macOS. The shell starts (or attaches to) the local daemon, injects the API token, and opens native windows for the main workspace, app drawers, files, panels, and iOS viewers.
+
+```sh
+make build        # builds bin/phoneglide (the daemon/CLI)
+make desktop      # builds desktop/target/debug/phoneglide-desktop
+./desktop/target/debug/phoneglide-desktop
+```
+
+The shell looks for the daemon via `PHONEGLIDE_BIN`, next to the desktop executable, on `PATH`, or in the repository `bin/` directory. See [desktop/README.md](desktop/README.md) for sidecar placement, Linux WebKitGTK prerequisites, Windows/macOS notes, and the JS bridge (`open_panel`, `open_viewer`, `daemon_info`, `quit_app`).
+
 ## Development
 
 ```sh
 make test
 make build
 make run
+make dist   # cross-compile Linux/Windows/macOS daemon binaries into dist/
 ```
 
 See:

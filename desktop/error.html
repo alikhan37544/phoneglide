@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhoneGlide — Setup required</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+      background: radial-gradient(circle at 20% 10%, #123c4a 0%, #0b1220 55%, #080d17 100%);
+      color: #e6edf5;
+      font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main {
+      width: min(640px, 100%);
+      background: rgba(16, 24, 39, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 18px;
+      padding: 28px 30px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.01em; }
+    p.lead { margin: 0 0 18px; color: #9fb0c3; }
+    .detail {
+      margin: 0 0 20px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(251, 146, 60, 0.35);
+      background: rgba(251, 146, 60, 0.10);
+      color: #fed7aa;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 13.5px;
+    }
+    h2 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: #7dd3fc; }
+    ol { margin: 0 0 18px; padding-left: 20px; }
+    li { margin: 6px 0; }
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(148, 163, 184, 0.16);
+      font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #e2e8f0;
+    }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 9px;
+      background: #134e4a;
+      color: #ecfeff;
+      padding: 9px 16px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #115e59; }
+    footer { margin-top: 18px; color: #7b8ca0; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PhoneGlide couldn’t connect to its local daemon</h1>
+    <p class="lead">The desktop shell needs the PhoneGlide daemon and its per-user API token.</p>
+    <div class="detail" id="detail">Unknown startup error.</div>
+    <h2>How to fix it</h2>
+    <ol>
+      <li>Install the <code>phoneglide</code> daemon and run <code>phoneglide serve</code> once. This creates the API token in your user config folder.</li>
+      <li>Or set <code>PHONEGLIDE_TOKEN</code> to match the token used by your running daemon.</li>
+      <li>Or set <code>PHONEGLIDE_BIN</code> to the full path of the <code>phoneglide</code> daemon binary, or set <code>PHONEGLIDE_URL</code> to an already-running daemon.</li>
+      <li>Quit PhoneGlide and open it again after fixing the setup.</li>
+    </ol>
+    <div class="actions">
+      <button type="button" id="quit">Quit PhoneGlide</button>
+    </div>
+    <footer>PhoneGlide only connects to the daemon on loopback (127.0.0.1 / localhost).</footer>
+  </main>
+  <script>
+    (function () {
+      var detail = document.getElementById('detail');
+      if (typeof window.__PHONEGLIDE_ERROR__ === 'string' && window.__PHONEGLIDE_ERROR__.trim()) {
+        detail.textContent = window.__PHONEGLIDE_ERROR__;
+      }
+      var quit = document.getElementById('quit');
+      quit.addEventListener('click', function () {
+        try {
+          if (window.__TAURI__ && window.__TAURI__.core) {
+            window.__TAURI__.core.invoke('quit_app').catch(function () { window.close(); });
+            return;
+          }
+        } catch (_) { /* fall through */ }
+        window.close();
+      });
+    })();
+  </script>
+</body>
+</html>
