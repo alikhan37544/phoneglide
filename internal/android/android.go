@@ -570,6 +570,51 @@ func (d *Driver) Screenshot(ctx context.Context, serial string) ([]byte, error) 
 	return stdout.Bytes(), nil
 }
 
+var ipv4Re = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
+
+// WirelessAddress finds the phone's IPv4 address on the local Wi-Fi network.
+func (d *Driver) WirelessAddress(ctx context.Context, serial string) (string, error) {
+	// `ip route get` reports the source address used for external traffic,
+	// which is the Wi-Fi (or hotspot client) address in normal setups.
+	if out, err := d.shell(ctx, serial, "ip route get 8.8.8.8 2>/dev/null"); err == nil {
+		text := string(out)
+		if idx := strings.Index(text, " src "); idx >= 0 {
+			rest := text[idx+5:]
+			if m := ipv4Re.FindString(rest); m != "" && !strings.HasPrefix(m, "127.") {
+				return m, nil
+			}
+		}
+	}
+	for _, iface := range []string{"wlan0", "swlan0", "ap0", "eth0"} {
+		if out, err := d.shell(ctx, serial, "ip -f inet addr show "+iface+" 2>/dev/null"); err == nil {
+			if m := ipv4Re.FindString(string(out)); m != "" && !strings.HasPrefix(m, "127.") {
+				return m, nil
+			}
+		}
+	}
+	return "", errors.New("could not determine the phone's Wi-Fi IP address; connect the phone to Wi-Fi (or the same hotspot) and retry")
+}
+
+// EnableTCPIP switches adbd on the phone to listen on a TCP port. It must be
+// called over a USB connection.
+func (d *Driver) EnableTCPIP(ctx context.Context, serial string, port int) (string, error) {
+	if port < 1 || port > 65535 {
+		return "", errors.New("invalid TCP port")
+	}
+	out, err := d.adb(ctx, "-s", serial, "tcpip", strconv.Itoa(port))
+	msg := strings.TrimSpace(string(out))
+	if err != nil {
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("adb tcpip %d failed: %s", port, msg)
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("adbd restarted in TCP mode on port %d", port)
+	}
+	return msg, nil
+}
+
 func (d *Driver) Connect(ctx context.Context, address string) (string, error) {
 	out, err := d.adb(ctx, "connect", address)
 	if err != nil {

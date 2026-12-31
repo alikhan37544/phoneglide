@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/connect"
@@ -32,6 +35,150 @@ func (c *Core) mdnsServices(ctx context.Context) []model.MDNSService {
 		out = append(out, model.MDNSService{Name: s.Name, Type: s.Type, Address: s.Address})
 	}
 	return out
+}
+
+// NetworkInfo reports the current local network, default gateway, and likely
+// phone hotspot/tethering addresses for the direct-connect UI.
+func (c *Core) NetworkInfo(ctx context.Context) connect.NetworkInfo {
+	nctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return connect.DetectNetwork(nctx)
+}
+
+// EnableAndroidWireless switches a USB-connected Android phone to ADB over
+// Wi-Fi: it finds the phone's Wi-Fi IP, restarts adbd in TCP mode on port
+// 5555, and connects to it over the network. Both devices must share a Wi-Fi
+// network or phone hotspot.
+func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[string]any, error) {
+	if err := requireFeature(c.features().Wireless, "Wireless connections"); err != nil {
+		return nil, err
+	}
+	if deviceID == "" {
+		return nil, errors.New("device_id is required")
+	}
+	dev, err := c.deviceByID(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if dev.Driver != model.DriverAndroid {
+		return nil, errors.New("this action is for Android devices")
+	}
+	if dev.Transport == model.TransportWiFi {
+		return map[string]any{"ok": true, "message": "Already connected over Wi-Fi", "wireless": true}, nil
+	}
+	if dev.State != model.StateOnline {
+		return nil, fmt.Errorf("device is %s; unlock the phone and accept the USB debugging prompt", dev.State)
+	}
+	ip, err := c.android.WirelessAddress(ctx, dev.Serial)
+	if err != nil {
+		return nil, err
+	}
+	addr := net.JoinHostPort(ip, "5555")
+	// Already listening on the network? Skip restarting adbd again.
+	if existing, derr := c.android.Discover(ctx); derr == nil {
+		for _, d := range existing {
+			if d.Serial == addr || d.Address == addr {
+				_ = c.saved.Add(addr)
+				c.Devices(ctx, true)
+				return map[string]any{
+					"ok": true, "message": fmt.Sprintf("%s is already connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
+					"wireless": true, "address": addr,
+				}, nil
+			}
+		}
+	}
+	msg, err := c.android.EnableTCPIP(ctx, dev.Serial, 5555)
+	if err != nil {
+		return nil, err
+	}
+	var connected bool
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		select {
+		case <-ctx.Done():
+			attempt = 4
+		case <-time.After(600 * time.Millisecond):
+		}
+		if _, connErr := c.androidConn.Connect(ctx, addr); connErr == nil {
+			connected = true
+			break
+		} else {
+			lastErr = connErr
+		}
+	}
+	if !connected {
+		hint := "keep the phone on the same Wi-Fi network (or hotspot) as this computer"
+		if lastErr != nil {
+			hint = lastErr.Error()
+		}
+		return nil, fmt.Errorf("adbd is now listening on %s (%s), but PhoneGlide could not connect: %s", addr, msg, hint)
+	}
+	_ = c.saved.Add(addr)
+	c.Devices(ctx, true)
+	return map[string]any{
+		"ok": true, "message": fmt.Sprintf("%s is now connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
+		"wireless": true, "address": addr,
+	}, nil
+}
+
+// EnableIOSWireless turns on Wi-Fi connections and bootstraps RemotePairing
+// for a USB-connected iPhone, so the same phone stays reachable after the
+// cable is unplugged. It then waits briefly for the wireless entry to appear.
+func (c *Core) EnableIOSWireless(ctx context.Context, deviceID string) (map[string]any, error) {
+	if err := requireFeature(c.features().Wireless, "Wireless connections"); err != nil {
+		return nil, err
+	}
+	if err := requireFeature(c.features().IOSCoreDevice, "iPhone CoreDevice"); err != nil {
+		return nil, err
+	}
+	if deviceID == "" {
+		return nil, errors.New("device_id is required")
+	}
+	dev, err := c.deviceByID(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if dev.Driver != model.DriverIOS {
+		return nil, errors.New("wireless setup over USB is only for iPhones")
+	}
+	if dev.Transport == model.TransportWiFi {
+		return map[string]any{"ok": true, "message": "Already connected over Wi-Fi", "wireless": true}, nil
+	}
+	msg, err := c.ios.EnableWireless(ctx, dev.Serial)
+	if err != nil {
+		return nil, err
+	}
+	// Force a fresh discovery a few times; Bonjour can take a moment to
+	// advertise the device after RemotePairing pairing completes. Check the
+	// raw wireless list because the USB entry intentionally hides the Wi-Fi
+	// duplicate while the cable is still plugged in.
+	foundWireless := false
+	for attempt := 0; attempt < 5; attempt++ {
+		infos := c.ios.WirelessInfos(ctx)
+		for _, info := range infos {
+			if strings.EqualFold(info.Name, dev.Name) {
+				foundWireless = true
+				break
+			}
+		}
+		if foundWireless {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			attempt = 5
+		case <-time.After(700 * time.Millisecond):
+		}
+	}
+	c.Devices(ctx, true)
+	if !foundWireless {
+		return map[string]any{
+			"ok": true, "message": msg + "; waiting for the iPhone to appear on Wi-Fi (keep both on the same network and press Refresh)", "wireless": false,
+		}, nil
+	}
+	return map[string]any{
+		"ok": true, "message": msg + "; Wi-Fi is ready — unplug the cable and " + dev.Name + " stays available over Wi-Fi or hotspot", "wireless": true,
+	}, nil
 }
 
 func (c *Core) BluetoothStatus(ctx context.Context) connect.BTStatus {

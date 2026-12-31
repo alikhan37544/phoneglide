@@ -85,3 +85,29 @@ func TestPartialFilePreservesDefaults(t *testing.T) {
 		t.Fatalf("missing keys should keep defaults: %+v", got)
 	}
 }
+
+func TestMirrorQualityPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := NewStore(path)
+	if s.Get().MirrorQuality != "auto" {
+		t.Fatalf("default mirror quality = %q, want auto", s.Get().MirrorQuality)
+	}
+	q := "data_saver"
+	next, err := s.UpdateAll(nil, nil, &q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.MirrorQuality != "data_saver" {
+		t.Fatalf("mirror quality = %q", next.MirrorQuality)
+	}
+	if reloaded := NewStore(path).Get().MirrorQuality; reloaded != "data_saver" {
+		t.Fatalf("reloaded mirror quality = %q", reloaded)
+	}
+	bad := "potato"
+	if _, err := s.UpdateAll(nil, nil, &bad); err == nil {
+		t.Fatal("expected invalid mirror quality error")
+	}
+	if s.Get().MirrorQuality != "data_saver" {
+		t.Fatal("invalid update must not change state")
+	}
+}

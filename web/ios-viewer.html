@@ -93,6 +93,18 @@
     button:hover { background: var(--surface-2); }
     button:active { transform: scale(0.98); }
     button svg { width: 15px; height: 15px; }
+    .quality { display: inline-flex; align-items: center; }
+    .quality select {
+      height: 30px; padding: 0 24px 0 9px; border: 1px solid var(--separator); border-radius: 7px;
+      background: var(--surface); color: var(--text); font: inherit; font-weight: 500; font-size: 12.5px;
+      cursor: pointer; appearance: none; -webkit-appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, var(--secondary) 50%), linear-gradient(135deg, var(--secondary) 50%, transparent 50%);
+      background-position: calc(100% - 12px) 12px, calc(100% - 8px) 12px;
+      background-size: 4px 4px, 4px 4px; background-repeat: no-repeat;
+    }
+    .quality select:hover { background-color: var(--surface-2); }
+    .quality select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     main {
       flex: 1;
       min-height: 0;
@@ -148,7 +160,8 @@
     .overlay-text { font-size: 12px; color: rgba(255,255,255,0.72); max-width: 300px; line-height: 1.45; }
     .hint { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 5px 10px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 86%, transparent); border: 1px solid var(--separator); color: var(--secondary); font-size: 11px; pointer-events: none; opacity: 0.9; white-space: nowrap; }
     @media (max-width: 640px) { .hint { display: none; } .sub { display: none; } }
-    @media (max-width: 520px) { .right button span { display: none; } .right button { padding: 0 8px; } .title { font-size: 13px; } }
+    @media (max-width: 560px) { .right button span { display: none; } .right button { padding: 0 8px; } .title { font-size: 13px; } .right { gap: 6px; } }
+    @media (max-width: 420px) { .quality select { max-width: 96px; } }
     @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
   </style>
 </head>
@@ -163,6 +176,16 @@
     </div>
     <div class="right">
       <span class="status" id="status" data-state="connecting"><span class="dot"></span><span id="status-text">Connecting…</span></span>
+      <label class="quality" title="Mirror quality and bandwidth">
+        <span class="sr-only">Mirror quality</span>
+        <select id="quality" aria-label="Mirror quality">
+          <option value="auto">Adaptive</option>
+          <option value="high_fps">High FPS</option>
+          <option value="balanced">Balanced</option>
+          <option value="sharp">Sharp</option>
+          <option value="data_saver">Data saver</option>
+        </select>
+      </label>
       <button type="button" id="home-btn" title="Home (right-click on the phone screen also works)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></svg>
         <span>Home</span>

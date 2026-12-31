@@ -43,6 +43,9 @@ type Settings struct {
 	// "webcodecs" (pymobiledevice3 serve-web, needs browser HEVC WebCodecs),
 	// or "auto" (webcodecs on macOS, native elsewhere).
 	IOSDecoder string `json:"ios_decoder"`
+	// MirrorQuality selects the mirroring quality/bandwidth profile:
+	// "auto" (adaptive), "high_fps", "balanced", "sharp", or "data_saver".
+	MirrorQuality string `json:"mirror_quality"`
 }
 
 func ValidIOSDecoder(value string) bool {
@@ -50,6 +53,16 @@ func ValidIOSDecoder(value string) bool {
 }
 
 func DefaultIOSDecoder() string { return "native" }
+
+func ValidMirrorQuality(value string) bool {
+	switch value {
+	case "auto", "high_fps", "balanced", "sharp", "data_saver":
+		return true
+	}
+	return false
+}
+
+func DefaultMirrorQuality() string { return "auto" }
 
 var featureNames = map[string]func(*Features) *bool{
 	"mirror":          func(f *Features) *bool { return &f.Mirror },
@@ -82,7 +95,7 @@ type Store struct {
 }
 
 func NewStore(path string) *Store {
-	s := &Store{path: path, cur: Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder()}}
+	s := &Store{path: path, cur: Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder(), MirrorQuality: DefaultMirrorQuality()}}
 	s.load()
 	return s
 }
@@ -92,15 +105,16 @@ func (s *Store) load() {
 	if err != nil {
 		return
 	}
-	loaded := Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder()}
+	loaded := Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder(), MirrorQuality: DefaultMirrorQuality()}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
 	}
 	// Preserve defaults for fields missing from a hand-edited file: unmarshal
 	// into the defaults first, then merge only keys that were present.
 	var raw struct {
-		Features   map[string]json.RawMessage `json:"features"`
-		IOSDecoder *string                    `json:"ios_decoder"`
+		Features      map[string]json.RawMessage `json:"features"`
+		IOSDecoder    *string                    `json:"ios_decoder"`
+		MirrorQuality *string                    `json:"mirror_quality"`
 	}
 	if err := json.Unmarshal(data, &raw); err == nil {
 		features := DefaultFeatures()
@@ -122,6 +136,11 @@ func (s *Store) load() {
 		} else {
 			loaded.IOSDecoder = DefaultIOSDecoder()
 		}
+		if raw.MirrorQuality != nil && ValidMirrorQuality(strings.ToLower(strings.TrimSpace(*raw.MirrorQuality))) {
+			loaded.MirrorQuality = strings.ToLower(strings.TrimSpace(*raw.MirrorQuality))
+		} else {
+			loaded.MirrorQuality = DefaultMirrorQuality()
+		}
 	}
 	s.cur = loaded
 }
@@ -140,6 +159,12 @@ func (s *Store) Update(updates map[string]bool) (Settings, error) {
 
 // UpdateOptions applies feature changes and an optional iOS decoder selection.
 func (s *Store) UpdateOptions(updates map[string]bool, iosDecoder *string) (Settings, error) {
+	return s.UpdateAll(updates, iosDecoder, nil)
+}
+
+// UpdateAll applies feature changes plus optional decoder and mirror-quality
+// selections. Nil pointers leave the corresponding setting unchanged.
+func (s *Store) UpdateAll(updates map[string]bool, iosDecoder, mirrorQuality *string) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.cur
@@ -156,6 +181,13 @@ func (s *Store) UpdateOptions(updates map[string]bool, iosDecoder *string) (Sett
 			return s.cur, fmt.Errorf("invalid ios_decoder %q (expected native, webcodecs, or auto)", *iosDecoder)
 		}
 		next.IOSDecoder = value
+	}
+	if mirrorQuality != nil {
+		value := strings.ToLower(strings.TrimSpace(*mirrorQuality))
+		if !ValidMirrorQuality(value) {
+			return s.cur, fmt.Errorf("invalid mirror_quality %q (expected auto, high_fps, balanced, sharp, or data_saver)", *mirrorQuality)
+		}
+		next.MirrorQuality = value
 	}
 	if err := s.saveLocked(next); err != nil {
 		return s.cur, err

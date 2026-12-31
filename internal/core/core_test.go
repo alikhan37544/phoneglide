@@ -24,11 +24,11 @@ func contains(args []string, want string) bool {
 
 func TestBuildAndroidArgsMirror(t *testing.T) {
 	req := model.SessionRequest{Kind: model.KindMirror, Options: model.SessionOptions{NoAudio: true, TurnScreenOff: true, StayAwake: true, AlwaysOnTop: true, MaxSize: 1024, BitRate: "8M"}}
-	args, err := buildAndroidArgs(androidDevice(), req)
+	args, err := buildAndroidArgs(androidDevice(), req, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-s", "192.168.1.8:43965", "--no-audio", "--turn-screen-off", "--stay-awake", "--always-on-top", "--max-size=1024", "--video-bit-rate=8M"} {
+	for _, want := range []string{"-s", "192.168.1.8:43965", "--no-audio", "--turn-screen-off", "--stay-awake", "--always-on-top", "--max-size=1024", "--video-bit-rate=8M", "--max-fps=60"} {
 		if !contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
@@ -40,7 +40,7 @@ func TestBuildAndroidArgsMirror(t *testing.T) {
 
 func TestBuildAndroidArgsApp(t *testing.T) {
 	req := model.SessionRequest{Kind: model.KindApp, Package: "org.mozilla.firefox", Width: 1920, Height: 1080, DPI: 240}
-	args, err := buildAndroidArgs(androidDevice(), req)
+	args, err := buildAndroidArgs(androidDevice(), req, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,18 +50,49 @@ func TestBuildAndroidArgsApp(t *testing.T) {
 		}
 	}
 	// clamp and validate
-	if _, err := buildAndroidArgs(androidDevice(), model.SessionRequest{Kind: model.KindApp, Package: "bad package"}); err == nil {
+	if _, err := buildAndroidArgs(androidDevice(), model.SessionRequest{Kind: model.KindApp, Package: "bad package"}, "auto"); err == nil {
 		t.Fatal("expected invalid package error")
 	}
 	dev := androidDevice()
 	dev.Capabilities.MultiWindow = false
-	if _, err := buildAndroidArgs(dev, model.SessionRequest{Kind: model.KindApp, Package: "com.example.app"}); err == nil {
+	if _, err := buildAndroidArgs(dev, model.SessionRequest{Kind: model.KindApp, Package: "com.example.app"}, "auto"); err == nil {
 		t.Fatal("expected multi-window capability error")
 	}
 }
 
+func TestBuildAndroidArgsQualityProfiles(t *testing.T) {
+	dev := androidDevice()
+	args, err := buildAndroidArgs(dev, model.SessionRequest{Kind: model.KindMirror}, "data_saver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--max-size=720", "--video-bit-rate=800K", "--max-fps=30"} {
+		if !contains(args, want) {
+			t.Errorf("data_saver missing %q in %v", want, args)
+		}
+	}
+	args, err = buildAndroidArgs(dev, model.SessionRequest{Kind: model.KindMirror}, "high_fps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--max-size=1600", "--video-bit-rate=12M", "--max-fps=120"} {
+		if !contains(args, want) {
+			t.Errorf("high_fps missing %q in %v", want, args)
+		}
+	}
+	usb := dev
+	usb.Transport = model.TransportUSB
+	args, err = buildAndroidArgs(usb, model.SessionRequest{Kind: model.KindMirror}, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(args, "--max-size=1280") || contains(args, "--max-fps=60") == false {
+		t.Errorf("auto USB args unexpected: %v", args)
+	}
+}
+
 func TestBuildAndroidArgsDesktop(t *testing.T) {
-	args, err := buildAndroidArgs(androidDevice(), model.SessionRequest{Kind: model.KindDesktop})
+	args, err := buildAndroidArgs(androidDevice(), model.SessionRequest{Kind: model.KindDesktop}, "auto")
 	if err != nil {
 		t.Fatal(err)
 	}

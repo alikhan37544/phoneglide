@@ -70,6 +70,25 @@ const DARK_TONES = new Set(['cobalt', 'violet']);
 
 const TRANSPORT_LABELS = { usb: 'USB', wifi: 'Wi-Fi', bluetooth: 'Bluetooth', unknown: 'Unknown' };
 const TRANSPORT_ICONS = { usb: 'usb', wifi: 'wifi', bluetooth: 'bluetooth', unknown: 'link' };
+const MIRROR_QUALITY_LABELS = { auto: 'Adaptive', high_fps: 'High FPS', balanced: 'Balanced', sharp: 'Sharp', data_saver: 'Data saver' };
+const MIRROR_QUALITY_OPTIONS = [
+  ['auto', 'Adaptive'],
+  ['high_fps', 'High FPS'],
+  ['balanced', 'Balanced'],
+  ['sharp', 'Sharp'],
+  ['data_saver', 'Data saver'],
+];
+function androidMirrorSpec(profile, transport) {
+  const key = MIRROR_QUALITY_LABELS[profile] ? profile : 'auto';
+  const wireless = transport === 'wifi' || transport === 'bluetooth';
+  switch (key) {
+    case 'high_fps': return 'High FPS · 1600 px · 12 Mbps · 120 fps';
+    case 'balanced': return 'Balanced · 1280 px · 4 Mbps · 60 fps';
+    case 'sharp': return 'Sharp · 1920 px · 12 Mbps · 60 fps';
+    case 'data_saver': return 'Data saver · 720 px · 800 kbps · 30 fps';
+    default: return wireless ? 'Adaptive · 1280 px · 4 Mbps · 60 fps' : 'Adaptive · full size · 8 Mbps · 60 fps';
+  }
+}
 const STATE_LABELS = { online: 'Online', offline: 'Offline', unauthorized: 'Unauthorized', pairing: 'Pairing', error: 'Error' };
 
 const MARQUEE_ITEMS = ['Mirror', 'Multi-window', 'App drawer', 'Files', 'Wi-Fi', 'USB', 'Bluetooth', 'Desktop mode', 'Pair wireless', 'One desktop, every phone'];
@@ -194,6 +213,7 @@ const state = {
   panelDeviceId: '',
   data: null,
   selectedId: null,
+  mirrorQuality: 'auto',
   pollTimer: null,
   panelTimers: [],
   polling: false,
@@ -649,6 +669,7 @@ function init() {
   }
   state.panel = params.get('panel') || '';
   state.panelDeviceId = params.get('device') || '';
+  if (params.get('embed') === '1') document.documentElement.classList.add('embedded');
   if (urlToken !== null) {
     params.delete('token');
     const qs = params.toString();
@@ -703,6 +724,7 @@ function renderBoot(text) {
 async function startMain() {
   stopTimers();
   renderBoot();
+  loadMirrorQuality();
   try {
     await refreshState();
   } catch (e) {
@@ -791,6 +813,32 @@ async function forceRefresh(showToast) {
     if (state.token && !['apps', 'files', 'device'].includes(state.panel)) renderMain();
   }
   return result;
+}
+
+async function loadMirrorQuality() {
+  try {
+    const res = await api('/api/settings');
+    const value = res && res.mirror_quality;
+    if (value && MIRROR_QUALITY_LABELS[value] && value !== state.mirrorQuality) {
+      state.mirrorQuality = value;
+      if (state.data) renderMain();
+    }
+  } catch (_) { /* keep default */ }
+}
+
+async function setMirrorQuality(value) {
+  if (!MIRROR_QUALITY_LABELS[value] || value === state.mirrorQuality) return;
+  const prev = state.mirrorQuality;
+  state.mirrorQuality = value;
+  renderMain();
+  try {
+    await api('/api/settings', { method: 'PATCH', body: { mirror_quality: value } });
+    toast(`Mirror quality: ${MIRROR_QUALITY_LABELS[value]} (applies to new mirror windows)`, 'success');
+  } catch (e) {
+    state.mirrorQuality = prev;
+    renderMain();
+    if (e && e.status !== 401) toast(`Could not change mirror quality: ${(e && e.message) || 'unknown error'}`, 'error');
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1227,7 +1275,7 @@ function buildDeviceHeader(dev) {
   }, icon('info'), h('span', null, 'Details'));
 
   let connBtn;
-  if (isWireless && online) {
+  if (isWireless && online && !isIOS) {
     connBtn = h('button', {
       type: 'button', class: 'btn btn-paper btn-lg',
       disabled: disconnectBusy,
@@ -1277,8 +1325,17 @@ function buildDeviceHeader(dev) {
         h('span', { class: 'notice-icon' }, icon('phone')),
         h('div', { class: 'notice-body' },
           h('div', { class: 'notice-title' }, 'iOS 27+ CoreDevice'),
-          h('div', { class: 'notice-text' }, 'Mirroring and control use pymobiledevice3 CoreDevice serve-web. Enable Developer Mode on the iPhone and mount a matching Developer Disk Image; older iPhones can use the optional uxplay AirPlay fallback (passive, no remote control).')
+          h('div', { class: 'notice-text' }, 'Mirroring and control use pymobiledevice3 CoreDevice (native server-side decode by default, works in every browser). Enable Developer Mode and mount a matching Developer Disk Image. Use Enable Wi-Fi in Device details to keep the iPhone reachable after unplugging.')
         )
+      ) : null,
+      !isIOS ? h('div', { class: 'mirror-quality-bar' },
+        h('label', { class: 'mirror-quality-label', for: `mirror-quality-${dev.id}` }, 'Mirror quality'),
+        h('select', {
+          class: 'mirror-quality-select', id: `mirror-quality-${dev.id}`,
+          title: 'Quality and bandwidth for new Android mirror windows',
+          onchange: (event) => setMirrorQuality(event.target.value),
+        }, MIRROR_QUALITY_OPTIONS.map(([value, label]) => h('option', { value, selected: value === state.mirrorQuality }, label))),
+        h('span', { class: 'mirror-quality-spec' }, androidMirrorSpec(state.mirrorQuality, transport))
       ) : null,
       h('div', { class: 'device-header-actions' }, mirrorBtn, desktopBtn, appsBtn, filesBtn, detailsBtn, connBtn),
       h('div', { class: 'device-caps' },
@@ -1320,8 +1377,8 @@ function buildSessionsSection(dev, sessions, devices) {
         h('div', { class: 'section-kicker' }, copy('SESSIONS', 'ON SCREEN NOW')),
         h('h2', { class: 'section-title' }, copy('Active sessions', ['Windows ', h('span', { class: 'wavy' }, 'in flight')])),
         h('p', { class: 'section-sub' }, copy(
-          'Mirror and app windows open as separate OS windows. Web viewers open in a browser or native window. Stop closes a session.',
-          'Mirror and app windows are real OS windows; web viewers open in a browser popup. Stop closes a session.'
+          'Android mirrors and app windows open as native scrcpy windows. iPhone and web viewers open inside PhoneGlide. Stop closes a session.',
+          'Android mirrors and app windows are native scrcpy windows; iPhone viewers open right here in PhoneGlide. Stop closes a session.'
         ))
       ),
       h('span', { class: 'count-sticker' }, `${active.length} active${ended.length ? ` · ${ended.length} ended` : ''}`)
@@ -1383,6 +1440,10 @@ function buildSessionCard(s, devName) {
   }
 
   const metaItems = [];
+  const sessionDev = ((state.data && state.data.devices) || []).find(d => d.id === s.device_id);
+  if (sessionDev && sessionDev.driver === 'android' && (kind === 'mirror' || kind === 'app' || kind === 'desktop')) {
+    metaItems.push(h('span', { class: 'meta-item' }, icon('sliders'), h('span', null, androidMirrorSpec(s.quality || state.mirrorQuality, sessionDev.transport))));
+  }
   if (pid) metaItems.push(h('span', { class: 'meta-item' }, icon('bolt'), h('span', null, `PID ${pid}`)));
   if (port) metaItems.push(h('span', { class: 'meta-item' }, h('span', null, `port ${port}`)));
   if (isUrl) metaItems.push(h('span', { class: 'meta-item meta-url', title: s.url }, icon('link'), h('span', null, String(s.url))));
@@ -1449,55 +1510,79 @@ function absoluteViewerURL(url) {
   } catch (_) { return url; }
 }
 
-async function openSessionUrl(url, title) {
-  const target = absoluteViewerURL(url);
+let inAppOverlayCleanup = null;
+
+function openExternalWindow(target, title) {
   if (tauriCore()) {
-    const ok = await nativeInvoke('open_viewer', { url: target, title: title || 'PhoneGlide Viewer' });
-    if (ok) return true;
-    toast('Could not open the native viewer window.', 'error');
-    return false;
+    nativeInvoke('open_viewer', { url: target, title: title || 'PhoneGlide Viewer' }).then((ok) => {
+      if (!ok) {
+        const win = window.open(target, '_blank', 'popup,width=1100,height=860');
+        if (!win) toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open the viewer window.', 'error');
+      }
+    });
+    return;
   }
-  let win = null;
-  try { win = window.open(target, '_blank', 'popup,width=1100,height=860'); } catch (_) { win = null; }
+  const win = window.open(target, '_blank', 'popup,width=1100,height=860');
   if (!win) toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open the viewer window.', 'error');
-  return win;
+}
+
+/* Open viewers and workspace panels inside the main window instead of spawning
+ * new OS windows/popups. A separate window is still available from the bar. */
+function openInAppOverlay(url, title, opts) {
+  opts = opts || {};
+  const target = absoluteViewerURL(url);
+  if (inAppOverlayCleanup) inAppOverlayCleanup();
+  const prevFocus = document.activeElement;
+  const closeBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', onclick: () => cleanup() }, icon('x'), h('span', null, 'Close'));
+  const popBtn = h('button', {
+    type: 'button', class: 'btn btn-paper btn-sm', title: 'Open in a separate window',
+    onclick: () => openExternalWindow(target, title),
+  }, icon('external'), h('span', null, 'Window'));
+  const bar = h('div', { class: 'inapp-bar' },
+    h('div', { class: 'inapp-title' }, icon(opts.icon || 'cast'), h('span', null, title || 'PhoneGlide')),
+    h('div', { class: 'inapp-actions' }, popBtn, closeBtn)
+  );
+  const frame = h('iframe', {
+    class: 'inapp-frame', src: target, title: title || 'PhoneGlide',
+    allow: 'fullscreen; clipboard-read; clipboard-write; autoplay',
+  });
+  const root = h('div', { class: 'inapp-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title || 'PhoneGlide viewer' }, bar, frame);
+  const onKey = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cleanup();
+    }
+  };
+  function cleanup() {
+    window.removeEventListener('keydown', onKey, true);
+    if (root.parentNode) root.parentNode.removeChild(root);
+    if (inAppOverlayCleanup === cleanup) inAppOverlayCleanup = null;
+    try { if (prevFocus && prevFocus.focus) prevFocus.focus(); } catch (_) { /* ignore */ }
+  }
+  window.addEventListener('keydown', onKey, true);
+  inAppOverlayCleanup = cleanup;
+  document.body.appendChild(root);
+  setTimeout(() => { try { closeBtn.focus(); } catch (_) { /* ignore */ } }, 0);
+}
+
+async function openSessionUrl(url, title) {
+  openInAppOverlay(url, title || 'PhoneGlide Viewer', { icon: 'phone' });
+  return true;
 }
 
 function openPanelUrl(name, deviceId) {
   const params = new URLSearchParams();
   params.set('panel', name);
   params.set('device', deviceId);
+  params.set('embed', '1');
   if (state.token) params.set('token', state.token);
   return `${location.pathname}?${params.toString()}`;
 }
 
 function openPanel(name, deviceId) {
-  if (tauriCore()) {
-    nativeInvoke('open_panel', { panel: name, device: deviceId || '' }).then((ok) => {
-      if (!ok) toast('Could not open the native panel window.', 'error');
-    });
-    return;
-  }
-  const w = 940;
-  const hgt = 720;
-  let left = 120;
-  let top = 80;
-  try {
-    const screenX = typeof window.screenX === 'number' ? window.screenX : (window.screenLeft || 0);
-    const screenY = typeof window.screenY === 'number' ? window.screenY : (window.screenTop || 0);
-    left = Math.max(0, Math.round(screenX + ((window.outerWidth || 1280) - w) / 2));
-    top = Math.max(0, Math.round(screenY + ((window.outerHeight || 860) - hgt) / 2));
-  } catch (_) { /* keep defaults */ }
-  const winName = `pg_${name}_${String(deviceId).replace(/[^a-zA-Z0-9]/g, '_')}`;
-  let win = null;
-  try {
-    win = window.open(openPanelUrl(name, deviceId), winName, `popup=yes,width=${w},height=${hgt},left=${left},top=${top}`);
-  } catch (_) { win = null; }
-  if (!win) {
-    toast('Pop-up blocked. Allow pop-ups for PhoneGlide to open workspace panels.', 'error');
-    return;
-  }
-  try { win.focus(); } catch (_) { /* ignore */ }
+  const titles = { apps: 'Apps', files: 'Files', device: 'Device details' };
+  const icons = { apps: 'grid', files: 'folder', device: 'info' };
+  openInAppOverlay(openPanelUrl(name, deviceId), titles[name] || 'PhoneGlide', { icon: icons[name] || 'grid' });
 }
 
 async function launchSession(dev, body, opts) {
@@ -1505,12 +1590,6 @@ async function launchSession(dev, body, opts) {
   const key = `${dev.id}:${opts.pendingKey || body.kind}`;
   if (pending.launches.has(key)) return;
   pending.launches.add(key);
-
-  const inNative = Boolean(tauriCore());
-  let popup = null;
-  if (opts.preopenUrl && !inNative) {
-    try { popup = window.open('about:blank', '_blank', 'popup,width=1000,height=760'); } catch (_) { popup = null; }
-  }
   renderMain();
 
   try {
@@ -1518,27 +1597,10 @@ async function launchSession(dev, body, opts) {
     toast(`Started ${session && session.title ? session.title : (KIND_LABELS[body.kind] || 'session')}`, 'success');
     if (session && session.state === 'error') {
       toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${session.error || 'viewer failed to start'}`, 'error');
-      if (popup && !popup.closed) { try { popup.close(); } catch (_) { /* ignore */ } }
-      popup = null;
     } else if (session && typeof session.url === 'string' && session.url) {
-      if (inNative) {
-        const ok = await nativeInvoke('open_viewer', { url: session.url, title: session.title || 'PhoneGlide Viewer' });
-        if (!ok) openSessionUrl(session.url, session.title);
-      } else {
-        let openedInPopup = false;
-        if (popup && !popup.closed) {
-          try { popup.location.href = session.url; openedInPopup = true; } catch (_) { openedInPopup = false; }
-        }
-        if (!openedInPopup) openSessionUrl(session.url, session.title);
-      }
-      popup = null;
-    } else if (popup && !popup.closed) {
-      try { popup.close(); } catch (_) { /* ignore */ }
-      popup = null;
+      openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
     }
   } catch (e) {
-    if (popup && !popup.closed) { try { popup.close(); } catch (_) { /* ignore */ } }
-    popup = null;
     if (e && e.status !== 401) toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${e.message}`, 'error');
   } finally {
     pending.launches.delete(key);
@@ -1730,12 +1792,56 @@ function resetButton(btn, iconName, text) {
 function openWirelessModal(initialTab, prefillAddress) {
   let activeTab = initialTab === 'direct' ? 'direct' : 'pair';
   let busy = false;
+  let closed = false;
+  let netInfo = null;
+  let netPromise = null;
   const tabsBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Connection method' });
   const content = h('div', { class: 'tab-content' });
   const tabs = [
     { id: 'pair', label: 'Pair with code', icon: 'link' },
     { id: 'direct', label: 'Direct connect', icon: 'wifi' },
+    { id: 'iphone', label: 'Enable Wi-Fi', icon: 'wifi' },
   ];
+
+  function loadNetwork() {
+    if (!netPromise) {
+      netPromise = api('/api/network')
+        .then((res) => { netInfo = res && typeof res === 'object' ? res : {}; })
+        .catch(() => { netInfo = { hotspot_candidates: [] }; });
+    }
+    return netPromise;
+  }
+
+  function networkBox(mode, onPick) {
+    const slot = h('div', { class: 'network-box' });
+    const paint = () => {
+      if (closed) return;
+      const cands = Array.isArray(netInfo && netInfo.hotspot_candidates) ? netInfo.hotspot_candidates : [];
+      if (!cands.length) { slot.replaceChildren(); return; }
+      const title = netInfo.tethering ? 'Phone hotspot / tethering detected' : 'On a phone hotspot or Wi-Fi Direct?';
+      const gw = netInfo.gateway ? `Default gateway ${netInfo.gateway}${netInfo.interface ? ' via ' + netInfo.interface : ''}. ` : '';
+      const rows = cands.slice(0, 6).map(c => h('div', { class: 'suggestion-row' },
+        h('div', { class: 'suggestion-info' },
+          h('div', { class: 'suggestion-name' }, c.label || 'Phone address'),
+          h('div', { class: 'suggestion-addr mono' }, c.address || '')
+        ),
+        (mode !== 'info' && onPick && c.address)
+          ? h('button', {
+            type: 'button', class: 'btn btn-paper btn-xs',
+            onclick: () => onPick(c.address),
+          }, h('span', null, mode === 'pair' ? 'Use host' : 'Use'))
+          : null
+      ));
+      slot.replaceChildren(h('div', { class: 'suggestion-box' },
+        h('div', { class: 'suggestion-title' }, title),
+        h('div', { class: 'modal-p network-box-copy' }, `${gw}${mode === 'info' ? 'Keep the iPhone and computer on the same network.' : 'Tap a likely phone address to fill the form. For Android wireless debugging, use the port shown on the phone.'}`),
+        ...rows
+      ));
+    };
+    slot.replaceChildren(h('div', { class: 'modal-hint' }, icon('wifi'), h('span', null, 'Checking this network for hotspot gateways…')));
+    loadNetwork().then(paint);
+    return slot;
+  }
 
   function switchTab(id) {
     if (busy || id === activeTab) return;
@@ -1744,6 +1850,7 @@ function openWirelessModal(initialTab, prefillAddress) {
   }
 
   function renderTabs() {
+    if (closed) return;
     tabsBar.replaceChildren(...tabs.map(t => h('button', {
       type: 'button',
       role: 'tab',
@@ -1752,7 +1859,8 @@ function openWirelessModal(initialTab, prefillAddress) {
       onclick: () => switchTab(t.id),
     }, icon(t.icon), h('span', null, t.label))));
     if (activeTab === 'pair') renderPairForm();
-    else renderDirectForm();
+    else if (activeTab === 'direct') renderDirectForm();
+    else renderIphoneForm();
   }
 
   function renderPairForm() {
@@ -1811,9 +1919,10 @@ function openWirelessModal(initialTab, prefillAddress) {
         h('li', null, 'Type the IP address, port, and 6-digit code shown on the phone.')
       ),
       form,
+      networkBox('pair', (ip) => { host.value = ip; host.focus(); }),
       h('div', { class: 'modal-hint' },
         icon('info'),
-        h('span', null, 'PhoneGlide runs ', h('code', null, 'adb pair'), ' and then connects automatically to the matching wireless debugging service. Both devices must be on the same network.')
+        h('span', null, 'PhoneGlide runs ', h('code', null, 'adb pair'), ' and then connects automatically to the matching wireless debugging service. Both devices must be on the same network — including when the phone is sharing its hotspot.')
       )
     );
   }
@@ -1894,18 +2003,73 @@ function openWirelessModal(initialTab, prefillAddress) {
     content.replaceChildren(
       h('p', { class: 'modal-p', text: 'Connect to a phone that is already listening for ADB over Wi-Fi. On Android 11+, use the IP address and port shown under Wireless debugging. If you omit the port, 5555 is used.' }),
       form,
+      networkBox('direct', (ip) => { address.value = `${ip}:5555`; address.focus(); }),
       suggestions,
       h('div', { class: 'modal-hint' },
         icon('info'),
-        h('span', null, 'For a first-time wireless connection, use ', h('strong', null, 'Pair with code'), ' instead. Only one adb host should control a phone at a time.')
+        h('span', null, 'For a first-time wireless connection, use ', h('strong', null, 'Pair with code'), ' instead. Out and about on a phone hotspot? Join the hotspot, then pair or connect using the gateway address shown above. Only one adb host should control a phone at a time.')
       )
     );
   }
 
+  function renderIphoneForm() {
+    const devices = (state.data && Array.isArray(state.data.devices)) ? state.data.devices : [];
+    const usbDevices = devices.filter(d => d && d.transport === 'usb' && d.state === 'online' && (d.driver === 'ios' || d.driver === 'android'));
+    const wifiDevices = devices.filter(d => d && d.transport === 'wifi' && d.state === 'online');
+    const nodes = [];
+    nodes.push(h('p', { class: 'modal-p', text: 'Switch a wired phone to wireless so you can unplug the cable. Android enables ADB over Wi-Fi on the current network; iPhone turns on Wi-Fi connections and pairs Apple RemotePairing over the trusted USB cable. Both then work on the same Wi-Fi network or phone hotspot.' }));
+    if (wifiDevices.length) {
+      nodes.push(notice('success', 'wifi', 'Already wireless', `${wifiDevices.map(d => deviceName(d)).join(', ')} ${wifiDevices.length === 1 ? 'is' : 'are'} available over Wi-Fi / hotspot.`));
+    }
+    if (usbDevices.length) {
+      for (const dev of usbDevices) {
+        const isIOS = dev.driver === 'ios';
+        const label = isIOS ? 'Enable iPhone Wi-Fi' : 'Switch to Wi-Fi';
+        const btn = h('button', { type: 'button', class: 'btn btn-coral btn-block btn-lg' }, icon('wifi'), h('span', null, label));
+        const msg = h('div', { class: 'form-error', role: 'alert' });
+        btn.addEventListener('click', async () => {
+          if (busy) return;
+          busy = true;
+          msg.textContent = '';
+          setButtonBusy(btn, isIOS ? 'Setting up Wi-Fi…' : 'Switching to Wi-Fi…');
+          try {
+            const res = await api(isIOS ? '/api/ios/wireless' : '/api/android/wireless', { method: 'POST', body: { device_id: dev.id } });
+            toast((res && res.message) || 'Wireless enabled', 'success');
+            busy = false;
+            await forceRefresh(false);
+            if (!closed) renderTabs();
+          } catch (ex) {
+            busy = false;
+            resetButton(btn, 'wifi', label);
+            if (ex && ex.status === 401) return;
+            msg.textContent = (ex && ex.message) || 'Could not switch this device to Wi-Fi.';
+          }
+        });
+        nodes.push(h('div', { class: 'card', style: 'padding:14px;display:grid;gap:10px' },
+          h('div', null,
+            h('div', { class: 'feature-row-title' }, deviceName(dev)),
+            h('div', { class: 'feature-row-desc' }, `${dev.os} · USB connected · ${isIOS ? 'Wi-Fi + RemotePairing' : 'ADB over Wi-Fi'}`)
+          ),
+          btn,
+          msg
+        ));
+      }
+      nodes.push(h('div', { class: 'modal-hint' },
+        icon('info'),
+        h('span', null, 'Keep both devices on the same Wi-Fi network or phone hotspot. After switching, unplug the cable; PhoneGlide reconnects automatically when you press Refresh. Android wireless debugging must stay enabled on the phone.')
+      ));
+    } else {
+      nodes.push(notice('info', 'phone', 'Connect a phone by USB once',
+        'Plug the phone in with a cable and trust this computer, then open this tab and press the wireless button. After that it works wirelessly on the same Wi-Fi network or phone hotspot.'));
+    }
+    nodes.push(networkBox('info', null));
+    content.replaceChildren(...nodes);
+  }
+
   const modal = openModal({
     title: 'Add a device',
-    subtitle: 'Pair over Wi-Fi with a code, or connect directly to an address.',
-    onClose: () => { busy = false; },
+    subtitle: 'Pair over Wi-Fi, connect directly, or set up an iPhone for wireless use.',
+    onClose: () => { busy = false; closed = true; },
   });
   if (!modal) return;
   modal.bodyEl.replaceChildren(tabsBar, content);
@@ -1934,10 +2098,12 @@ const FEATURE_GROUPS = ['Screen & input', 'Apps & files', 'Sharing', 'Connection
 async function openFeaturesModal() {
   let features = null;
   let currentDecoder = 'native';
+  let currentQuality = 'auto';
   try {
     const res = await api('/api/settings');
     features = (res && res.features) || {};
     if (res && (res.ios_decoder === 'native' || res.ios_decoder === 'webcodecs' || res.ios_decoder === 'auto')) currentDecoder = res.ios_decoder;
+    if (res && ['auto', 'high_fps', 'balanced', 'sharp', 'data_saver'].includes(res.mirror_quality)) currentQuality = res.mirror_quality;
   } catch (e) {
     if (e && e.status !== 401) toast(`Could not load features: ${(e && e.message) || 'unknown error'}`, 'error');
     return;
@@ -1977,6 +2143,27 @@ async function openFeaturesModal() {
     decoderOptions.map(([value, label]) => h('option', { value, selected: value === currentDecoder }, label))
   );
   decoderSelect.value = currentDecoder;
+  const qualityOptions = [
+    ['auto', 'Adaptive (auto-tune to bandwidth)'],
+    ['high_fps', 'High FPS (lower latency, lighter frames)'],
+    ['balanced', 'Balanced (crisp, moderate bandwidth)'],
+    ['sharp', 'Sharp (best detail, more bandwidth)'],
+    ['data_saver', 'Data saver (slow links / hotspot)'],
+  ];
+  const qualitySelect = h('select', { class: 'input feature-select', id: 'mirror-quality' },
+    qualityOptions.map(([value, label]) => h('option', { value, selected: value === currentQuality }, label))
+  );
+  qualitySelect.value = currentQuality;
+  groups.push(h('div', { class: 'feature-group' },
+    h('div', { class: 'feature-group-title' }, 'Mirror performance'),
+    h('div', { class: 'feature-row feature-select-row' },
+      h('span', { class: 'feature-copy' },
+        h('span', { class: 'feature-row-title' }, 'Mirror quality'),
+        h('span', { class: 'feature-row-desc' }, 'Used by Android mirror windows and new iPhone streams. Adaptive lowers resolution, quality, and frame rate when bandwidth is tight — including phone hotspots and slow Wi-Fi. You can also change it from the iPhone viewer toolbar.')
+      ),
+      qualitySelect
+    )
+  ));
   groups.push(h('div', { class: 'feature-group' },
     h('div', { class: 'feature-group-title' }, 'iPhone mirror decoder'),
     h('div', { class: 'feature-row feature-select-row' },
@@ -2007,7 +2194,7 @@ async function openFeaturesModal() {
     }
     setButtonBusy(saveBtn, 'Saving…');
     try {
-      await api('/api/settings', { method: 'PATCH', body: { features: updates, ios_decoder: decoderSelect.value } });
+      await api('/api/settings', { method: 'PATCH', body: { features: updates, ios_decoder: decoderSelect.value, mirror_quality: qualitySelect.value } });
       toast('Features updated', 'success');
       await forceRefresh(false);
       closeModal();
@@ -3002,7 +3189,7 @@ function setupDevicePanel() {
   stopTimers();
   const root = document.getElementById('app');
   const deviceId = state.panelDeviceId;
-  const ui = { device: null, loading: true, error: '', mirroring: false, disconnecting: false, lastJson: '', seq: 0 };
+  const ui = { device: null, loading: true, error: '', mirroring: false, disconnecting: false, iosWireless: false, androidWireless: false, lastJson: '', seq: 0 };
 
   const chipSlot = h('span', { class: 'slot' });
   const refreshBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', onclick: () => load(true) }, icon('refresh'), h('span', null, 'Refresh'));
@@ -3026,27 +3213,53 @@ function setupDevicePanel() {
     if (caps.mirror === false) { toast('Mirroring is not supported on this device', 'error'); return; }
     if (dev.state !== 'online') { toast('Device is not online', 'error'); return; }
     ui.mirroring = true;
-    let popup = null;
-    if (dev.driver === 'ios') {
-      try { popup = window.open('about:blank', '_blank', 'popup,width=1000,height=760'); } catch (_) { popup = null; }
-    }
     render();
     try {
       const session = await api('/api/sessions', { method: 'POST', body: { device_id: deviceId, kind: 'mirror' } });
       toast(`Started ${session && session.title ? session.title : 'mirror'}`, 'success');
-      let opened = false;
       if (session && typeof session.url === 'string' && session.url) {
-        if (popup && !popup.closed) {
-          try { popup.location.href = session.url; opened = true; } catch (_) { opened = false; }
-        }
-        if (!opened) openSessionUrl(session.url);
-        popup = null;
+        openSessionUrl(session.url, session.title || 'PhoneGlide Viewer');
       }
     } catch (e) {
       if (e && e.status !== 401) toast(`Mirror failed: ${(e && e.message) || 'unknown error'}`, 'error');
     } finally {
-      if (popup && !popup.closed) { try { popup.close(); } catch (_) { /* ignore */ } }
       ui.mirroring = false;
+      if (state.token) render();
+    }
+  }
+
+  async function enableIOSWireless() {
+    const dev = ui.device;
+    if (!dev || ui.iosWireless) return;
+    ui.iosWireless = true;
+    render();
+    try {
+      const res = await api('/api/ios/wireless', { method: 'POST', body: { device_id: deviceId } });
+      toast((res && res.message) || 'iPhone Wi-Fi enabled', res && res.wireless ? 'success' : 'info');
+      await forceRefresh(false);
+      await load(false);
+    } catch (e) {
+      if (e && e.status !== 401) toast(`Wi-Fi setup failed: ${(e && e.message) || 'unknown error'}`, 'error');
+    } finally {
+      ui.iosWireless = false;
+      if (state.token) render();
+    }
+  }
+
+  async function enableAndroidWireless() {
+    const dev = ui.device;
+    if (!dev || ui.androidWireless) return;
+    ui.androidWireless = true;
+    render();
+    try {
+      const res = await api('/api/android/wireless', { method: 'POST', body: { device_id: deviceId } });
+      toast((res && res.message) || 'Switched to Wi-Fi', 'success');
+      await forceRefresh(false);
+      await load(false);
+    } catch (e) {
+      if (e && e.status !== 401) toast(`Wi-Fi switch failed: ${(e && e.message) || 'unknown error'}`, 'error');
+    } finally {
+      ui.androidWireless = false;
       if (state.token) render();
     }
   }
@@ -3123,7 +3336,21 @@ function setupDevicePanel() {
       caps.files === true
         ? h('button', { type: 'button', class: 'btn btn-lime', onclick: () => openPanel('files', dev.id || deviceId) }, icon('folder'), h('span', null, 'Files'))
         : null,
-      isWireless && online
+      isIOS && !isWireless && online
+        ? h('button', {
+          type: 'button', class: 'btn btn-sky', disabled: ui.iosWireless || ui.mirroring,
+          title: 'Enable Wi-Fi connections and RemotePairing over USB so this iPhone stays available after unplugging',
+          onclick: enableIOSWireless,
+        }, ui.iosWireless ? spinner() : icon('wifi'), h('span', null, ui.iosWireless ? 'Setting up Wi-Fi…' : 'Enable iPhone Wi-Fi'))
+        : null,
+      !isIOS && !isWireless && online
+        ? h('button', {
+          type: 'button', class: 'btn btn-sky', disabled: ui.androidWireless || ui.mirroring,
+          title: 'Restart ADB in TCP mode and connect over Wi-Fi so you can unplug the USB cable',
+          onclick: enableAndroidWireless,
+        }, ui.androidWireless ? spinner() : icon('wifi'), h('span', null, ui.androidWireless ? 'Switching to Wi-Fi…' : 'Switch to Wi-Fi'))
+        : null,
+      isWireless && online && !isIOS
         ? h('button', {
           type: 'button', class: 'btn btn-paper', disabled: ui.disconnecting || ui.mirroring,
           onclick: disconnect,
@@ -3153,7 +3380,7 @@ function setupDevicePanel() {
         h('span', { class: 'notice-icon' }, icon('phone')),
         h('div', { class: 'notice-body' },
           h('div', { class: 'notice-title' }, 'iOS 27+ CoreDevice'),
-          h('div', { class: 'notice-text' }, 'Mirroring and control use pymobiledevice3 CoreDevice serve-web. Requires Developer Mode on the iPhone and a mounted matching Developer Disk Image. Older iPhones can use the optional uxplay AirPlay fallback (passive).')
+          h('div', { class: 'notice-text' }, 'Mirroring and control use pymobiledevice3 CoreDevice (native server-side decode by default). Requires Developer Mode and a mounted matching Developer Disk Image. Use Enable iPhone Wi-Fi to stay connected after unplugging; older iPhones can use the optional AirPlay fallback (passive).')
         )
       ) : null,
       h('div', { class: 'detail-grid' },

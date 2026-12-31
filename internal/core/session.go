@@ -247,7 +247,27 @@ func defaultTitle(dev model.Device, req model.SessionRequest) string {
 	return base
 }
 
-func buildAndroidArgs(dev model.Device, req model.SessionRequest) ([]string, error) {
+// androidQualityArgs maps a mirror quality profile to scrcpy limits. Auto uses
+// a lighter stream on Wi-Fi/hotspot links and full quality on USB.
+func androidQualityArgs(dev model.Device, quality string) (maxSize int, bitRate string, maxFPS int) {
+	switch strings.ToLower(strings.TrimSpace(quality)) {
+	case "high_fps":
+		return 1600, "12M", 120
+	case "balanced":
+		return 1280, "4M", 60
+	case "sharp":
+		return 1920, "12M", 60
+	case "data_saver":
+		return 720, "800K", 30
+	default: // auto
+		if dev.Transport == model.TransportWiFi || dev.Transport == model.TransportBluetooth {
+			return 1280, "4M", 60
+		}
+		return 0, "", 60
+	}
+}
+
+func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string) ([]string, error) {
 	if dev.Capabilities.Mirror == false {
 		return nil, errors.New("device does not support mirroring in its current state")
 	}
@@ -263,11 +283,27 @@ func buildAndroidArgs(dev model.Device, req model.SessionRequest) ([]string, err
 	if opts.Fullscreen {
 		args = append(args, "-f")
 	}
-	if opts.MaxSize > 0 {
-		args = append(args, fmt.Sprintf("--max-size=%d", clampInt(opts.MaxSize, 256, 7680, 0)))
+	profileSize, profileBitRate, profileFPS := androidQualityArgs(dev, quality)
+	maxSize := opts.MaxSize
+	if maxSize <= 0 {
+		maxSize = profileSize
 	}
-	if br := strings.TrimSpace(opts.BitRate); br != "" && len(br) <= 12 {
+	if maxSize > 0 {
+		args = append(args, fmt.Sprintf("--max-size=%d", clampInt(maxSize, 256, 7680, 0)))
+	}
+	br := strings.TrimSpace(opts.BitRate)
+	if br == "" {
+		br = profileBitRate
+	}
+	if br != "" && len(br) <= 12 {
 		args = append(args, "--video-bit-rate="+br)
+	}
+	fps := opts.MaxFPS
+	if fps <= 0 {
+		fps = profileFPS
+	}
+	if fps > 0 {
+		args = append(args, fmt.Sprintf("--max-fps=%d", clampInt(fps, 1, 240, 0)))
 	}
 	switch req.Kind {
 	case model.KindMirror:
@@ -320,6 +356,20 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 	if c.android.Scrcpy == "" {
 		return nil, errors.New("scrcpy is not installed or not on PATH; install scrcpy 5.x")
 	}
+	// Reuse an already running window instead of spawning duplicates.
+	c.mu.Lock()
+	for _, e := range c.sessions {
+		if e.session.DeviceID != dev.ID || e.session.Kind != req.Kind {
+			continue
+		}
+		if (e.session.State == model.SessionStarting || e.session.State == model.SessionRunning) &&
+			(req.Kind != model.KindApp || e.session.Package == req.Package) {
+			existing := e.session
+			c.mu.Unlock()
+			return &existing, nil
+		}
+	}
+	c.mu.Unlock()
 	f := c.features()
 	if req.Kind == model.KindApp && !f.MultiWindow {
 		return nil, errors.New("multi-window app mode is disabled in Settings → Features")
@@ -327,7 +377,7 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 	if req.Kind == model.KindDesktop && (!f.MultiWindow || !f.VirtualDisplay) {
 		return nil, errors.New("desktop virtual displays are disabled in Settings → Features")
 	}
-	args, err := buildAndroidArgs(dev, req)
+	args, err := buildAndroidArgs(dev, req, c.settings.Get().MirrorQuality)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +432,9 @@ func (c *Core) resolveIOSDecoder(override string) string {
 
 func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
 	if existing, ok := c.activeIOSSession(dev.ID); ok {
-		return nil, fmt.Errorf("an iOS mirror session is already active for this phone (%s); close it before starting another", existing.ID)
+		// iOS allows only one foreground mirror stream per phone. Return the
+		// running session so the UI can reopen it instead of opening another.
+		return &existing, nil
 	}
 	f := c.features()
 	switch req.Kind {
@@ -498,6 +550,7 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 			PID:       cmd.Process.Pid,
 			URL:       url,
 			Port:      port,
+			Quality:   c.settings.Get().MirrorQuality,
 			CreatedAt: now,
 		},
 		cancel: cancel,

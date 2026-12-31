@@ -2,28 +2,20 @@
 package server
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"io/fs"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/core"
 	"github.com/alikhan37544/phoneglide/internal/model"
-	"github.com/alikhan37544/phoneglide/internal/vnc"
-	"github.com/coder/websocket"
 )
 
 type Server struct {
@@ -66,6 +58,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/pair/wireless", s.handlePairWireless)
+	s.mux.HandleFunc("GET /api/network", s.handleNetwork)
+	s.mux.HandleFunc("POST /api/ios/wireless", s.handleIOSWireless)
+	s.mux.HandleFunc("POST /api/android/wireless", s.handleAndroidWireless)
 
 	s.mux.HandleFunc("GET /api/ios-viewer/{id}/ws", s.handleIOSViewerWS)
 
@@ -160,18 +155,19 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Features   map[string]bool `json:"features"`
-		IOSDecoder *string         `json:"ios_decoder"`
+		Features      map[string]bool `json:"features"`
+		IOSDecoder    *string         `json:"ios_decoder"`
+		MirrorQuality *string         `json:"mirror_quality"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(body.Features) == 0 && body.IOSDecoder == nil {
-		writeError(w, http.StatusBadRequest, errors.New("features object or ios_decoder is required"))
+	if len(body.Features) == 0 && body.IOSDecoder == nil && body.MirrorQuality == nil {
+		writeError(w, http.StatusBadRequest, errors.New("features, ios_decoder, or mirror_quality is required"))
 		return
 	}
-	updated, err := s.core.UpdateSettingsOptions(body.Features, body.IOSDecoder)
+	updated, err := s.core.UpdateSettingsAll(body.Features, body.IOSDecoder, body.MirrorQuality)
 	if err != nil {
 		writeError(w, statusForSettingsError(err), err)
 		return
@@ -181,7 +177,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 func statusForSettingsError(err error) int {
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "unknown feature") || strings.Contains(msg, "invalid ios_decoder") {
+	if strings.Contains(msg, "unknown feature") || strings.Contains(msg, "invalid ios_decoder") || strings.Contains(msg, "invalid mirror_quality") {
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -382,94 +378,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, req model
 }
 
 // handleIOSViewerWS bridges a browser canvas viewer to the loopback
-// pymobiledevice3 serve-vnc RFB server for an ios-native session. Video frames
-// are JPEG-encoded from the server-side decoder (no HEVC needed in the browser);
-// pointer/key messages are translated back into RFB input events.
+// pymobiledevice3 serve-vnc RFB server for an ios-native session.
 func (s *Server) handleIOSViewerWS(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	sess, ok := s.core.GetSession(id)
-	if !ok {
-		writeError(w, http.StatusNotFound, errors.New("session not found"))
-		return
-	}
-	if sess.Kind != model.KindIOSNative || sess.Port <= 0 || (sess.State != model.SessionStarting && sess.State != model.SessionRunning) {
-		writeError(w, http.StatusBadRequest, errors.New("session is not a running native iOS viewer"))
-		return
-	}
-	client, err := vnc.Dial(r.Context(), net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", sess.Port)))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err)
-		return
-	}
-	defer client.Close()
-
-	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(1 << 20)
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	go func() {
-		defer cancel()
-		defer client.Close()
-		for {
-			typ, data, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			if typ != websocket.MessageText {
-				continue
-			}
-			var msg struct {
-				Type    string  `json:"type"`
-				X       float64 `json:"x"`
-				Y       float64 `json:"y"`
-				Buttons int     `json:"buttons"`
-				KeySym  uint32  `json:"keysym"`
-				Down    bool    `json:"down"`
-			}
-			if json.Unmarshal(data, &msg) != nil {
-				continue
-			}
-			switch msg.Type {
-			case "pointer":
-				width, height := client.Size()
-				x := int(math.Round(clamp01(msg.X) * float64(maxInt(width-1, 0))))
-				y := int(math.Round(clamp01(msg.Y) * float64(maxInt(height-1, 0))))
-				_ = client.Pointer(x, y, msg.Buttons)
-			case "key":
-				if msg.KeySym != 0 {
-					_ = client.Key(msg.KeySym, msg.Down)
-				}
-			case "home":
-				width, height := client.Size()
-				_ = client.Pointer(width/2, height/2, 4)
-				_ = client.Pointer(width/2, height/2, 0)
-			}
-		}
-	}()
-
-	for {
-		width, height, rgba, err := client.ReadFrame()
-		if err != nil {
-			return
-		}
-		img := &image.RGBA{Pix: rgba, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 72}); err != nil {
-			continue
-		}
-		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
-		err = conn.Write(writeCtx, websocket.MessageBinary, buf.Bytes())
-		writeCancel()
-		if err != nil {
-			return
-		}
-	}
+	s.serveIOSViewer(w, r)
 }
 
 func clamp01(v float64) float64 {
@@ -558,6 +469,42 @@ func (s *Server) handlePairWireless(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paired": paired, "connected": connected, "message": connected})
+}
+
+func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.core.NetworkInfo(r.Context()))
+}
+
+func (s *Server) handleIOSWireless(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.core.EnableIOSWireless(r.Context(), body.DeviceID)
+	if err != nil {
+		writeError(w, errorStatus(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAndroidWireless(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.core.EnableAndroidWireless(r.Context(), body.DeviceID)
+	if err != nil {
+		writeError(w, errorStatus(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleBTStatus(w http.ResponseWriter, r *http.Request) {

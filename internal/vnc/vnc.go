@@ -198,6 +198,18 @@ func (c *Client) blit(x, y, w, h int, src []byte) {
 	if c.width <= 0 || c.height <= 0 {
 		return
 	}
+	// Fast path: full-frame Raw update, which is what serve-vnc normally sends.
+	if x == 0 && y == 0 && w == c.width && h == c.height && len(src) >= w*h*4 {
+		fb := c.fb
+		n := w * h * 4
+		for i := 0; i < n; i += 4 {
+			fb[i] = src[i+2]
+			fb[i+1] = src[i+1]
+			fb[i+2] = src[i]
+			fb[i+3] = 255
+		}
+		return
+	}
 	for row := 0; row < h; row++ {
 		dy := y + row
 		if dy < 0 || dy >= c.height {

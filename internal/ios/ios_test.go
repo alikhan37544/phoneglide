@@ -80,3 +80,40 @@ func TestTransportFromConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRemoteBrowse(t *testing.T) {
+	out := `{"usb":[],"wifi":[{"address":"fe80::421:4e:bddb:3b6e%wlo1","port":49152,"identifier":"B7C9EB80-6FE7-4FF9-89AB-5154E2E4B1DA"},{"address":"192.168.1.34","port":49152,"identifier":"B7C9EB80-6FE7-4FF9-89AB-5154E2E4B1DA"}]}`
+	got := ParseRemoteBrowse(out)
+	if len(got) != 1 || got[0].Identifier != "B7C9EB80-6FE7-4FF9-89AB-5154E2E4B1DA" || got[0].Port != 49152 || got[0].Address != "192.168.1.34" {
+		t.Fatalf("unexpected browse parse: %+v", got)
+	}
+	if got := ParseRemoteBrowse("not json"); got != nil {
+		t.Fatalf("expected nil for invalid JSON: %+v", got)
+	}
+}
+
+func TestParsePlistStrings(t *testing.T) {
+	data := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>peer_name</key><string>Ali’s iPhone</string><key>peer_model</key><string>iPhone13,1</string></dict></plist>`)
+	got := parsePlistStrings(data)
+	if got["peer_name"] != "Ali’s iPhone" || got["peer_model"] != "iPhone13,1" {
+		t.Fatalf("unexpected plist parse: %+v", got)
+	}
+}
+
+func TestWirelessDeviceArgs(t *testing.T) {
+	d := New("", "", "/bin/true", "")
+	if got := d.deviceArgs("usb-udid"); len(got) != 2 || got[0] != "--udid" {
+		t.Fatalf("usb args = %v", got)
+	}
+	d.wirelessAddr["rp-id"] = "192.168.1.34:49152"
+	got := d.deviceArgs("rp-id")
+	want := []string{"--remotepairing-host", "192.168.1.34:49152", "--udid", "rp-id"}
+	if len(got) != len(want) {
+		t.Fatalf("wireless args = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("wireless args = %v, want %v", got, want)
+		}
+	}
+}

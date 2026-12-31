@@ -90,6 +90,7 @@ type Session struct {
 	PID       int        `json:"pid"`
 	URL       string     `json:"url,omitempty"`
 	Port      int        `json:"port,omitempty"`
+	Quality   string     `json:"quality,omitempty"`
 	Error     string     `json:"error,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
@@ -103,6 +104,7 @@ type SessionOptions struct {
 	AlwaysOnTop   bool   `json:"always_on_top"`
 	MaxSize       int    `json:"max_size"`
 	BitRate       string `json:"bit_rate"`
+	MaxFPS        int    `json:"max_fps"`
 	Fullscreen    bool   `json:"fullscreen"`
 	// Decoder overrides the iOS mirror pipeline for this session:
 	// "native" (works everywhere), "webcodecs" (browser HEVC), or "auto".

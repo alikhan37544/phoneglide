@@ -1,6 +1,8 @@
 /* PhoneGlide native iOS mirror viewer.
  * Connects to the local daemon's WebSocket bridge (server-side VNC/libav
- * decode, JPEG frames) so no browser HEVC/WebCodecs support is required.
+ * decode, scaled JPEG frames) so no browser HEVC/WebCodecs support is required.
+ * The server adapts resolution, JPEG quality, and frame rate to the measured
+ * link bandwidth when the quality selector is on Adaptive.
  */
 (function () {
   'use strict';
@@ -25,6 +27,15 @@
   const deviceSub = document.getElementById('device-sub');
   const homeBtn = document.getElementById('home-btn');
   const fullscreenBtn = document.getElementById('fullscreen-btn');
+  const qualitySelect = document.getElementById('quality');
+
+  const PROFILE_LABELS = {
+    auto: 'Adaptive',
+    high_fps: 'High FPS',
+    balanced: 'Balanced',
+    sharp: 'Sharp',
+    data_saver: 'Data saver',
+  };
 
   let ws = null;
   let attempts = 0;
@@ -38,6 +49,13 @@
   let rotation = 0;
   let deviceId = '';
   let orientationTimer = null;
+  let statsTimer = null;
+  let resizeTimer = null;
+  let bytesInWindow = 0;
+  let bwWindowStart = performance.now();
+  let kbps = 0;
+  let streamInfo = null;
+  let lastStatusPaint = 0;
 
   function setStatus(state, text) {
     statusEl.dataset.state = state;
@@ -55,6 +73,31 @@
     overlay.classList.remove('show');
   }
 
+  function formatRate(value) {
+    if (!value || value <= 0) return '';
+    if (value >= 1000) return `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)} Mbps`;
+    return `${Math.round(value)} kbps`;
+  }
+
+  function paintStatus(force) {
+    const now = performance.now();
+    if (!force && now - lastStatusPaint < 200) return;
+    lastStatusPaint = now;
+    const parts = [];
+    if (fps >= 1) parts.push(`${Math.round(fps)} fps`);
+    if (kbps > 0) parts.push(formatRate(kbps));
+    if (parts.length) setStatus('connected', parts.join(' · '));
+  }
+
+  function paintStreamInfo() {
+    if (!streamInfo) return;
+    const label = PROFILE_LABELS[streamInfo.profile] || 'Adaptive';
+    const dims = streamInfo.width && streamInfo.height ? `${streamInfo.width}×${streamInfo.height}` : '';
+    const cap = streamInfo.fps_cap ? ` · ${streamInfo.fps_cap} fps cap` : '';
+    deviceSub.textContent = [label, dims].filter(Boolean).join(' · ') + cap;
+    deviceSub.title = `Server-side decode · JPEG quality ${streamInfo.quality} · longest edge ${streamInfo.max_dim}px`;
+  }
+
   function wsURL() {
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${scheme}//${location.host}/api/ios-viewer/${encodeURIComponent(sessionId)}/ws?token=${encodeURIComponent(token)}`;
@@ -63,6 +106,22 @@
   function send(obj) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try { ws.send(JSON.stringify(obj)); } catch (_) { /* ignore */ }
+  }
+
+  function viewportPixels() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const cssMax = Math.max(rect.width || 0, rect.height || 0, 360);
+    return Math.max(360, Math.min(2200, Math.round(cssMax * dpr)));
+  }
+
+  function sendConfig() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    send({
+      type: 'config',
+      profile: (qualitySelect && qualitySelect.value) || 'auto',
+      viewport: viewportPixels(),
+    });
   }
 
   function connect() {
@@ -84,9 +143,21 @@
     ws.onopen = () => {
       attempts = 0;
       setStatus('connecting', 'Waiting for video…');
+      sendConfig();
     };
     ws.onmessage = (event) => {
-      if (typeof event.data === 'string') return;
+      if (typeof event.data === 'string') {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg && msg.type === 'stream') {
+            streamInfo = msg;
+            paintStreamInfo();
+          }
+        } catch (_) { /* ignore malformed status */ }
+        return;
+      }
+      const size = typeof event.data.size === 'number' ? event.data.size : (event.data.byteLength || 0);
+      bytesInWindow += size;
       pendingBlob = event.data;
       if (!decoding) pumpFrames();
     };
@@ -155,7 +226,7 @@
         }
         lastFrameAt = now;
         if (overlay.classList.contains('show')) hideOverlay();
-        setStatus('connected', `${Math.round(fps)} fps`);
+        paintStatus(false);
       } catch (e) {
         console.warn('frame decode failed', e);
       }
@@ -197,6 +268,39 @@
     pollOrientation();
     if (orientationTimer) clearInterval(orientationTimer);
     orientationTimer = setInterval(pollOrientation, 1500);
+  }
+
+  async function loadQualitySetting() {
+    if (!qualitySelect) return;
+    try {
+      const res = await fetch(`/api/settings?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const settings = await res.json();
+      const value = settings && settings.mirror_quality;
+      if (value && PROFILE_LABELS[value]) {
+        qualitySelect.value = value;
+        sendConfig();
+      }
+    } catch (_) { /* default to auto */ }
+  }
+
+  async function saveQualitySetting(value) {
+    try {
+      await fetch(`/api/settings?token=${encodeURIComponent(token)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mirror_quality: value }),
+      });
+    } catch (_) { /* session still applies the profile */ }
+  }
+
+  if (qualitySelect) {
+    qualitySelect.addEventListener('change', () => {
+      const value = qualitySelect.value || 'auto';
+      sendConfig();
+      saveQualitySetting(value);
+      try { qualitySelect.blur(); canvas.focus(); } catch (_) { /* ignore */ }
+    });
   }
 
   function buttonMask(event) {
@@ -268,7 +372,7 @@
 
   window.addEventListener('keydown', (event) => {
     if (!shouldSendKey(event)) return;
-    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
+    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
     const keysym = keysymFor(event);
     if (!keysym) return;
     event.preventDefault();
@@ -276,7 +380,7 @@
   }, { capture: true });
   window.addEventListener('keyup', (event) => {
     if (!shouldSendKey(event)) return;
-    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
+    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
     const keysym = keysymFor(event);
     if (!keysym) return;
     event.preventDefault();
@@ -289,6 +393,11 @@
     else document.documentElement.requestFullscreen().catch(() => {});
   });
 
+  window.addEventListener('resize', () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(sendConfig, 180);
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !ws) {
       attempts = 0;
@@ -296,14 +405,31 @@
     }
   });
 
+  statsTimer = setInterval(() => {
+    const now = performance.now();
+    const seconds = Math.max(0.25, (now - bwWindowStart) / 1000);
+    const measured = Math.round((bytesInWindow * 8) / seconds / 1000);
+    bytesInWindow = 0;
+    bwWindowStart = now;
+    if (measured > 0 || kbps > 0) {
+      kbps = measured;
+      paintStatus(false);
+    }
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      send({ type: 'stats', kbps: measured, fps: Math.round(fps) });
+    }
+  }, 1000);
+
   window.addEventListener('beforeunload', () => {
     closedByUser = true;
     if (orientationTimer) clearInterval(orientationTimer);
+    if (statsTimer) clearInterval(statsTimer);
+    if (resizeTimer) clearTimeout(resizeTimer);
     if (ws) { try { ws.close(); } catch (_) { /* ignore */ } }
   });
 
-  // Show a compact hint in the toolbar about the active decoder.
   deviceSub.textContent = 'Server-side decode · works without HEVC';
+  loadQualitySetting();
   startOrientation();
   connect();
 })();

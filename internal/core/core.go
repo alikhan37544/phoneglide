@@ -77,7 +77,11 @@ func (c *Core) UpdateSettings(updates map[string]bool) (settings.Settings, error
 }
 
 func (c *Core) UpdateSettingsOptions(updates map[string]bool, iosDecoder *string) (settings.Settings, error) {
-	updated, err := c.settings.UpdateOptions(updates, iosDecoder)
+	return c.UpdateSettingsAll(updates, iosDecoder, nil)
+}
+
+func (c *Core) UpdateSettingsAll(updates map[string]bool, iosDecoder, mirrorQuality *string) (settings.Settings, error) {
+	updated, err := c.settings.UpdateAll(updates, iosDecoder, mirrorQuality)
 	if err != nil {
 		return updated, err
 	}
@@ -190,6 +194,24 @@ func (c *Core) Devices(ctx context.Context, force bool) []model.Device {
 	}
 	for i := range devices {
 		c.applyFeatureToggles(&devices[i])
+	}
+	// Prefer the USB entry when the same phone is also reachable over Wi-Fi.
+	// Unplugging the cable then seamlessly reveals the wireless entry.
+	usbKeys := map[string]bool{}
+	for _, d := range devices {
+		if d.Transport == model.TransportUSB {
+			usbKeys[d.Driver+"|"+strings.ToLower(d.Name)] = true
+		}
+	}
+	if len(usbKeys) > 0 {
+		filtered := devices[:0]
+		for _, d := range devices {
+			if d.Transport == model.TransportWiFi && usbKeys[d.Driver+"|"+strings.ToLower(d.Name)] {
+				continue
+			}
+			filtered = append(filtered, d)
+		}
+		devices = filtered
 	}
 	sort.Slice(devices, func(i, j int) bool {
 		if devices[i].Driver != devices[j].Driver {

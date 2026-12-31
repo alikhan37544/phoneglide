@@ -10,16 +10,19 @@ No cloud account is required. The daemon listens only on localhost and authentic
 
 ## Features
 
-- **Multiple independent windows** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`).
+- **Native multi-window Android** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`). iPhone mirror, app drawer, files, and device details open inside the main PhoneGlide window (no extra popups).
 - **Any Android phone** — USB or wireless ADB; no vendor account or vendor protocol.
 - **iOS 27+ mirroring and control** — via Apple CoreDevice (Developer Mode + Developer Disk Image required). Default **Native decode** uses `pymobiledevice3 serve-vnc` + PhoneGlide's built-in viewer (server-side HEVC via libav/VideoToolbox), so it works in every browser on Linux, Windows, and macOS. Optional **Browser HEVC (WebCodecs)** uses `pymobiledevice3 serve-web`. Pick the decoder in **Features → iPhone mirror decoder**.
+- **Adaptive mirror streaming** — iPhone viewer and Android scrcpy use the same quality profiles: **Adaptive** (auto-tunes resolution, JPEG quality, and frame rate to measured bandwidth, down to 400 px/5 fps for slow links), **High FPS**, **Balanced**, **Sharp**, and **Data saver**. Pick it above the Android Mirror button, in the iPhone viewer toolbar, or in **Features → Mirror quality**.
 - **Cross-platform host** — the Go daemon and browser UI run on Linux, Windows, and macOS. `scrcpy`, `adb`, and the iOS tools are external runtime dependencies.
 - **Connections**
   - USB (ADB / usbmuxd)
-  - Wireless debugging over the same Wi-Fi (mDNS discovery, pairing code, `adb connect`)
+  - Wireless debugging over the same Wi-Fi, phone hotspot, or Wi-Fi Direct group (mDNS discovery, pairing code, `adb connect`)
+  - One-tap wired → wireless: **Switch to Wi-Fi** for USB Android (`adb tcpip 5555` + connect) and **Enable iPhone Wi-Fi** for USB iPhone (Wi-Fi connections + promptless RemotePairing over USB)
+  - Hotspot/tethering suggestions in Add device (Android hotspot, USB tether, iPhone hotspot, Windows mobile hotspot)
   - Bluetooth-assisted bootstrap for the phone's Bluetooth hotspot/tethering (Linux/BlueZ + NetworkManager)
 - **Device tools** — app drawer, launch app in its own window, file browser and transfer, screenshots. Clipboard sync and notification mirroring are roadmap items (see [docs/ROADMAP.md](docs/ROADMAP.md)).
-- **Local web UI** — open as many workspace panels as you like; native mirroring/app windows are spawned by the daemon.
+- **Local UI** — panels and the iPhone viewer open in-app without popups; Android mirror/app windows are native scrcpy windows.
 - **CLI and HTTP API** — scriptable from the terminal.
 
 ## Themes
@@ -91,14 +94,14 @@ Virtual displays/app windows need Android 10+; audio forwarding needs Android 11
   - `pymobiledevice3` installed on the host
   - Developer Mode enabled on the phone
   - a matching Developer Disk Image mounted (`pymobiledevice3 mounter auto-mount`)
-  - trusted USB connection for reliable performance (wireless CoreDevice works when the host can reach the iPhone over Wi-Fi/RemotePairing)
+  - USB or wireless: use **Device details → Enable iPhone Wi-Fi** (or Add device → Enable Wi-Fi) once over USB to enable Wi-Fi connections and pair RemotePairing; the iPhone then works on the same Wi-Fi or phone hotspot, and USB stays the fastest transport
   - **Decoder option**: Native (default; works everywhere, automatic landscape/portrait rotation), Browser HEVC (WebCodecs; needs a browser with HEVC support), or Auto (HEVC on macOS, Native elsewhere)
 - AirPlay fallback for older iPhones requires `uxplay`; it is passive (no remote control) and cannot show DRM video.
 - Notifications, SMS/iMessage reading, and persistent background sync are not possible for third-party iOS apps. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Native desktop app
 
-The browser UI can also run inside a native **Tauri 2** shell on Linux, Windows, and macOS. The shell starts (or attaches to) the local daemon, injects the API token, and opens native windows for the main workspace, app drawers, files, panels, and iOS viewers.
+The browser UI can also run inside a native **Tauri 2** shell on Linux, Windows, and macOS. The shell starts (or attaches to) the local daemon, injects the API token, and hosts the main workspace. App drawers, files, device details, and the iPhone viewer open as in-app overlays; a separate-window button remains in each overlay bar for multi-monitor use.
 
 ```sh
 make build        # builds bin/phoneglide (the daemon/CLI)

@@ -117,7 +117,7 @@ Returns the persisted settings:
 
 ### `PATCH /api/settings`
 
-Body: `{"features":{"control":false,"multi_window":false},"ios_decoder":"native"}`. Both fields are optional; features are partial, unknown names and invalid decoders return 400. `ios_decoder` accepts `native` (default), `webcodecs`, or `auto`. Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
+Body: `{"features":{"control":false,"multi_window":false},"ios_decoder":"native","mirror_quality":"auto"}`. All fields are optional; features are partial, unknown names and invalid values return 400. `ios_decoder` accepts `native` (default), `webcodecs`, or `auto`. `mirror_quality` accepts `auto` (default; adaptive), `high_fps`, `balanced`, `sharp`, or `data_saver`. Persists to `<config>/phoneglide/settings.json` (mode 0600) and returns the updated settings object. The next `/api/state` reflects the new capabilities.
 
 ### `GET /api/devices/{id}/orientation`
 
@@ -220,6 +220,10 @@ Calls `adb pair host:port code`. On success, waits briefly for the matching `_ad
 
 ### `POST /api/sessions`
 
+Starting a session that is already active for the same device (and package, for `app`) returns the existing session instead of spawning a duplicate window. iOS allows only one mirror session per phone; requesting another returns the running one so the UI can reopen it.
+
+Mirror quality profile (`mirror_quality` setting) maps to Android scrcpy limits: `auto` = full size/8 Mbps/60 fps on USB, 1280 px/4 Mbps/60 fps on Wi-Fi or Bluetooth; `high_fps` = 1600 px/12 Mbps/120 fps; `balanced` = 1280 px/4 Mbps/60 fps; `sharp` = 1920 px/12 Mbps/60 fps; `data_saver` = 720 px/800 kbps/30 fps. Explicit `options.max_size`, `bit_rate`, and `max_fps` override the profile. For `ios-native`, the viewer streams adaptive JPEG frames over WebSocket: the client reports measured kbps/viewport and the server chooses resolution, quality, and frame cap (Auto tiers from 400 px/32 q/5 fps under 180 kbps up to 1920 px/80 q at 10 Mbps+, plus explicit High FPS/Balanced/Sharp/Data saver profiles). Stale frames are dropped instead of queued.
+
 Body:
 
 ```json
@@ -267,6 +271,18 @@ Returns one `Session`.
 ### `DELETE /api/sessions/{id}`
 
 Stops the session and its process. Returns `{"ok":true}`.
+
+### `POST /api/android/wireless`
+
+Body `{"device_id":"android:<usb-serial>"}`. For a USB-connected Android phone: finds the phone's Wi-Fi IPv4 address, runs `adb tcpip 5555`, connects to `<ip>:5555`, saves the endpoint, and returns `{"ok":true,"wireless":true,"address":"192.168.x.x:5555","message":"..."}`. Both devices must share a Wi-Fi network or phone hotspot. While the USB cable remains plugged in, `/api/state` keeps the USB entry and hides the Wi-Fi duplicate; unplugging reveals the wireless entry.
+
+### `POST /api/ios/wireless`
+
+Body `{"device_id":"ios:<usb-udid>"}`. For a USB-connected iPhone: runs `pymobiledevice3 lockdown wifi-connections on`, then `pymobiledevice3 lockdown remotepairing --pair` (promptless over the trusted USB cable), waits briefly for the phone to advertise RemotePairing over Bonjour, and returns `{"ok":true,"wireless":true,"message":"..."}`. Wireless iPhones are discovered with `pymobiledevice3 remote browse` and use `--remotepairing-host <ip>:<port>` for CoreDevice commands and native mirroring. Works on the same Wi-Fi network or phone hotspot.
+
+### `GET /api/network`
+
+Returns local IPv4 addresses, default gateway/interface, whether a tethering interface is detected, and likely phone hotspot/tether addresses (`192.168.43.1`, `192.168.42.129`, `172.20.10.1`, `192.168.137.1`, plus the current gateway). Used by Add device → Direct connect / Enable Wi-Fi as one-tap suggestions. No network scanning is performed.
 
 ## Bluetooth (Linux/BlueZ + NetworkManager)
 
