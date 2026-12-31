@@ -25,8 +25,8 @@ mkdir -p build dist
 cp desktop/target/release/phoneglide-desktop build/phoneglide-desktop
 cp bin/phoneglide build/phoneglide
 cp desktop/icons/icon-1024.png build/phoneglide.png
-bash packaging/linux/build-tarball.sh 1.1.0 build/phoneglide-desktop build/phoneglide build/phoneglide.png dist
-bash packaging/linux/build-deb.sh 1.1.0 build/phoneglide-desktop build/phoneglide build/phoneglide.png dist
+bash packaging/linux/build-tarball.sh 1.1.1 build/phoneglide-desktop build/phoneglide build/phoneglide.png dist
+bash packaging/linux/build-deb.sh 1.1.1 build/phoneglide-desktop build/phoneglide build/phoneglide.png dist
 ```
 
 ## Release process

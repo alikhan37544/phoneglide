@@ -6,7 +6,7 @@ PhoneGlide is a local-first desktop companion for Android and iOS. It mirrors ph
 
 No cloud account is required. The daemon listens only on localhost and authenticates its local API with a per-user token.
 
-**Version 1.1.0** — security, reliability, and reconnect update. Android is the primary working path. iPhone mirroring targets iOS 27+ through Apple's CoreDevice developer services; older iPhones can use the optional passive AirPlay fallback when UxPlay is installed.
+**Version 1.1.1** — security, reliability, and reconnect update. Android is the primary working path. iPhone mirroring targets iOS 27+ through Apple's CoreDevice developer services; older iPhones can use the optional passive AirPlay fallback when UxPlay is installed.
 
 **New here?** Download the installer for your OS from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases) and follow the [Install & Connection Guide](docs/INSTALL.md) for Linux, Windows, macOS, Android, and iPhone setup.
 
@@ -59,7 +59,7 @@ Every capability is a toggle — mirroring, control, multi-window, files, audio,
 - **Native multi-window Android** — phone mirror plus one native window per Android app on its own virtual display (`scrcpy --new-display --flex-display`). iPhone mirror, app drawer, files, and device details open inside the main PhoneGlide window (no extra popups).
 - **Any Android phone** — USB or wireless ADB; no vendor account or vendor protocol.
 - **iOS 27+ mirroring and control** — via Apple CoreDevice (Developer Mode + Developer Disk Image required). Default **Native decode** uses `pymobiledevice3 serve-vnc` + PhoneGlide's built-in viewer (server-side HEVC via libav/VideoToolbox), so it works in every browser on Linux, Windows, and macOS. Optional **Browser HEVC (WebCodecs)** uses `pymobiledevice3 serve-web`. Pick the decoder in **Features → iPhone mirror decoder**.
-- **Adaptive mirror streaming** — shared quality profile names for iPhone and Android: **Adaptive** (auto), **High FPS**, **Balanced**, **Sharp**, and **Data saver**. iPhone streams adapt JPEG quality live; Android scrcpy windows restart with the new size/bitrate/FPS limits when you change quality, so active windows update too. Pick it above the Android Mirror button, in the iPhone viewer toolbar, or in **Features → Mirror quality**.
+- **Adaptive mirror streaming** — shared quality profile names for iPhone and Android: **Adaptive** (full native size; iPhone adapts JPEG quality live, Android keeps resolution uncapped on USB and Wi-Fi), **High FPS**, **Balanced**, **Sharp**, and **Data saver**. Android scrcpy windows restart with the new size/bitrate/FPS limits when you change quality, so active windows update too. Pick it above the Android Mirror button, in active Android session cards, in the Apps panel toolbar, in the iPhone viewer toolbar, or in **Features → Mirror quality**.
 - **iPhone viewer controls** — Fit (scales up to fill the window, including HiDPI), zoom −/+ (up to 400%), 1:1 native pixels (scrollable), manual Rotate 90° (auto-rotation resumes after a full cycle), Home, and Fullscreen. Rotated input maps correctly on Linux, Windows, and macOS.
 - **Cross-platform host** — the Go daemon and browser UI run on Linux, Windows, and macOS. `scrcpy`, `adb`, and the iOS tools are external runtime dependencies.
 - **Connections**
@@ -101,9 +101,9 @@ Features: `mirror`, `control`, `multi_window`, `virtual_display`, `apps`, `files
 
 Grab the package for your computer from [GitHub Releases](https://github.com/alikhan37544/phoneglide/releases):
 
-- **Linux:** `PhoneGlide-1.1.0-linux-amd64.deb` (Ubuntu 24.04+/Debian 13+) or the portable `.tar.gz` with `./install.sh`.
-- **Windows:** `PhoneGlide-1.1.0-windows-amd64-setup.exe` (per-user, no admin) or the portable `.zip`.
-- **macOS 11+:** `PhoneGlide-1.1.0-macos-universal.dmg` (Apple Silicon + Intel) or `.zip`.
+- **Linux:** `PhoneGlide-1.1.1-linux-amd64.deb` (Ubuntu 24.04+/Debian 13+) or the portable `.tar.gz` with `./install.sh`.
+- **Windows:** `PhoneGlide-1.1.1-windows-amd64-setup.exe` (per-user, no admin) or the portable `.zip`.
+- **macOS 11+:** `PhoneGlide-1.1.1-macos-universal.dmg` (Apple Silicon + Intel) or `.zip`.
 
 Then install the host tools for your phones (`adb` + `scrcpy` 5.x for Android; `pymobiledevice3` and `usbmuxd`/`libimobiledevice` for iPhone). The complete walkthrough — install, wired and wireless Android, wired and wireless iPhone, hotspots, troubleshooting — is in **[docs/INSTALL.md](docs/INSTALL.md)**.
 

@@ -80,7 +80,6 @@ const MIRROR_QUALITY_OPTIONS = [
 ];
 function androidMirrorSpec(profile, transport, includeProfile) {
   const key = MIRROR_QUALITY_LABELS[profile] ? profile : 'auto';
-  const wireless = transport === 'wifi' || transport === 'bluetooth';
   let label = MIRROR_QUALITY_LABELS[key] || 'Adaptive';
   let spec;
   switch (key) {
@@ -88,7 +87,7 @@ function androidMirrorSpec(profile, transport, includeProfile) {
     case 'balanced': spec = '1280 px · 4 Mbps · 60 fps'; break;
     case 'sharp': spec = '1920 px · 12 Mbps · 60 fps'; break;
     case 'data_saver': spec = '720 px · 800 kbps · 30 fps'; break;
-    default: spec = wireless ? '1280 px · 4 Mbps · 60 fps' : 'full size · 8 Mbps · 60 fps'; break;
+    default: spec = 'full size · 8 Mbps · 60 fps'; break;
   }
   return includeProfile === false ? spec : `${label} · ${spec}`;
 }
@@ -1922,7 +1921,7 @@ function buildDeviceHeader(dev) {
         h('label', { class: 'mirror-quality-label', for: `mirror-quality-${dev.id}` }, 'Mirror quality'),
         h('select', {
           class: 'mirror-quality-select', id: `mirror-quality-${dev.id}`,
-          title: 'Quality and bandwidth for new Android mirror windows',
+          title: 'Quality and bandwidth for Android mirror and app windows — changing it restarts active windows',
           onchange: (event) => setMirrorQuality(event.target.value),
         }, MIRROR_QUALITY_OPTIONS.map(([value, label]) => h('option', { value, selected: value === state.mirrorQuality }, label))),
         h('span', { class: 'mirror-quality-spec' }, androidMirrorSpec(state.mirrorQuality, transport, false))
@@ -2049,6 +2048,16 @@ function buildSessionCard(s, devName) {
       title: 'Open the web viewer in a popup window',
       onclick: () => openSessionUrl(s.url),
     }, icon('external'), h('span', null, 'Open viewer')));
+  }
+  if (active && sessionDev && sessionDev.driver === 'android' && (kind === 'mirror' || kind === 'app' || kind === 'desktop')) {
+    actions.appendChild(h('label', { class: 'session-quality', title: 'Mirror quality for Android windows — changing it restarts active windows' },
+      h('span', { class: 'sr-only' }, 'Mirror quality'),
+      h('select', {
+        class: 'mirror-quality-select session-quality-select',
+        'aria-label': `Mirror quality for ${devName}`,
+        onchange: (event) => setMirrorQuality(event.target.value),
+      }, MIRROR_QUALITY_OPTIONS.map(([value, label]) => h('option', { value, selected: value === state.mirrorQuality }, label)))
+    ));
   }
   actions.appendChild(h('button', {
     type: 'button', class: `btn btn-sm ${active ? 'btn-stop' : 'btn-paper'}`,
@@ -3450,6 +3459,15 @@ function setupAppsPanel() {
   const chipSlot = h('span', { class: 'slot' });
   const refreshBtn = h('button', { type: 'button', class: 'btn btn-paper btn-sm', onclick: () => load(true) }, icon('refresh'), h('span', null, 'Refresh'));
   const noticeSlot = h('div', { class: 'slot' });
+  const qualityControl = ui.driver === 'android'
+    ? h('label', { class: 'panel-quality', title: 'Android mirror/app window quality — changing it restarts active windows' },
+        h('span', { class: 'sr-only' }, 'Mirror quality'),
+        h('select', {
+          class: 'mirror-quality-select session-quality-select', 'aria-label': 'Mirror quality for Android windows',
+          onchange: (event) => setMirrorQuality(event.target.value),
+        }, MIRROR_QUALITY_OPTIONS.map(([value, label]) => h('option', { value, selected: value === state.mirrorQuality }, label)))
+      )
+    : null;
 
   const searchInput = h('input', {
     class: 'input search-input', id: 'apps-search', type: 'search', placeholder: 'Search apps by name or package…',
@@ -3493,7 +3511,7 @@ function setupAppsPanel() {
   );
 
   const shell = h('div', { class: 'panel-root panel-apps' },
-    buildPanelHeader(copy('Apps', 'App drawer'), 'grid', [chipSlot, refreshBtn]),
+    buildPanelHeader(copy('Apps', 'App drawer'), 'grid', [qualityControl, chipSlot, refreshBtn]),
     body
   );
   root.replaceChildren(shell);

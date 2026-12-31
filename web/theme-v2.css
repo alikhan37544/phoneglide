@@ -4295,3 +4295,32 @@ html[data-theme="playful"] .skip-link {
 }
 html[data-theme="playful"] .cmdk-input { caret-color: var(--cobalt); }
 html[data-theme="playful"] .cap-chip.off { color: var(--muted); }
+
+/* Android quality controls + Features modal single-scroll fixes */
+html:not([data-theme="playful"]) .features-modal .modal-body {
+  overflow-y: auto;
+}
+html:not([data-theme="playful"]) .features-modal .feature-list {
+  max-height: none;
+  overflow: visible;
+  padding-bottom: 10px;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+html:not([data-theme="playful"]) .session-quality {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 6px 0 0;
+}
+html:not([data-theme="playful"]) .session-quality .mirror-quality-select {
+  height: 30px;
+  min-height: 30px;
+  font-size: 11.5px;
+  padding-left: 9px;
+  padding-right: 26px;
+}
+html:not([data-theme="playful"]) .panel-quality {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+}

@@ -4768,3 +4768,14 @@ html:not([data-theme="playful"]) .mirror-quality-bar { border-color: var(--a-sep
 html:not([data-theme="playful"]) .mirror-quality-select { border-color: var(--a-separator-strong); }
 html.embedded .panel-top { display: none !important; }
 .network-box-copy { margin: 0 0 8px !important; }
+
+/* 1.1.1 fixes: single scroll inside Features modal + Android quality in session cards */
+.features-modal .modal-body { overflow-y: auto; }
+.features-modal .feature-list {
+  max-height: none;
+  overflow: visible;
+  padding-bottom: 10px;
+}
+.session-quality { display: inline-flex; align-items: center; margin-right: 6px; }
+.session-quality .mirror-quality-select { min-height: 30px; height: 30px; }
+.panel-quality { display: inline-flex; align-items: center; margin-right: 6px; }

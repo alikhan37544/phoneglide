@@ -1,21 +1,33 @@
-# PhoneGlide 1.1.0
+# PhoneGlide 1.1.1
+
+**One desktop, every phone.** PhoneGlide 1.1.1 fixes Android wireless full-screen scaling and makes Android quality profiles easy to reach alongside open windows.
+
+## Fixed in 1.1.1
+
+- **Android wireless full-screen scaling:** the default **Adaptive (Auto)** profile no longer adds `--max-size=1280` on Wi-Fi. Android now mirrors at native resolution on Wi-Fi just like USB, so scrcpy flex displays/app windows scale to fill correctly. Explicit profiles (High FPS, Balanced, Sharp, Data saver) still apply their documented caps.
+- **Android quality options everywhere:**
+  - Active Android session cards now include a **Mirror quality** dropdown; changing it restarts active scrcpy windows with the new profile.
+  - The **Apps** panel toolbar now includes a **Mirror quality** dropdown for Android devices.
+  - The Features modal now uses a single scroll column (the nested inner scroll/mask was removed), so **Mirror performance → Mirror quality** is reachable and visible.
+  - The hero quality bar remains available whenever an Android device is selected.
+- Updated quality spec labels to show **full size · 8 Mbps · 60 fps** for Adaptive on both USB and Wi-Fi.
+
+## Downloads (1.1.1)
+
+| Platform | Package |
+| --- | --- |
+| Linux x86_64 | `PhoneGlide-1.1.1-linux-amd64.deb` · `PhoneGlide-1.1.1-linux-amd64.tar.gz` |
+| Windows x64 | `PhoneGlide-1.1.1-windows-amd64-setup.exe` · `PhoneGlide-1.1.1-windows-amd64.zip` |
+| macOS 11+ universal | `PhoneGlide-1.1.1-macos-universal.dmg` · `PhoneGlide-1.1.1-macos-universal.zip` |
+
+`SHA256SUMS.txt` is included with every release.
+
+## PhoneGlide 1.1.0 — previous release
 
 **One desktop, every phone.** PhoneGlide 1.1.0 is a reliability, security, and
 workflow release: Android mirror-quality edits now apply to active windows,
 wireless devices are remembered and reconnect automatically, and the local
 daemon/desktop trust model is tighter.
-
-## Downloads
-
-| Platform | Package |
-| --- | --- |
-| Linux x86_64 | `PhoneGlide-1.1.0-linux-amd64.deb` · `PhoneGlide-1.1.0-linux-amd64.tar.gz` |
-| Windows x64 | `PhoneGlide-1.1.0-windows-amd64-setup.exe` · `PhoneGlide-1.1.0-windows-amd64.zip` |
-| macOS 11+ universal | `PhoneGlide-1.1.0-macos-universal.dmg` · `PhoneGlide-1.1.0-macos-universal.zip` |
-
-`SHA256SUMS.txt` is included with every release.
-
-## What’s new in 1.1.0
 
 ### Android mirror quality now updates active windows
 - Changing **Mirror quality** restarts active Android scrcpy windows with the
@@ -97,7 +109,7 @@ daemon/desktop trust model is tighter.
 
 ### Release engineering
 - Version bumped to 1.1.0 across binary, Tauri shell, packaging, docs, and
-  workflows.
+  workflows (1.1.1 is a patch release on top).
 - Roadmap updated with shipped reconnect/quality work and a tracked
   [audit action plan](docs/ACTION_PLAN.md).
 - Windows portable instructions corrected to `PhoneGlide Desktop.exe`; macOS
@@ -105,10 +117,10 @@ daemon/desktop trust model is tighter.
 
 ## Install in one minute
 
-- **Linux:** `sudo apt install ./PhoneGlide-1.1.0-linux-amd64.deb` (Ubuntu
+- **Linux:** `sudo apt install ./PhoneGlide-1.1.1-linux-amd64.deb` (Ubuntu
   24.04+/Debian 13+ with WebKitGTK 4.1), or extract the tarball and run
   `./install.sh` for a user-local install.
-- **Windows:** run `PhoneGlide-1.1.0-windows-amd64-setup.exe` (per-user, no
+- **Windows:** run `PhoneGlide-1.1.1-windows-amd64-setup.exe` (per-user, no
   admin rights needed), or extract the portable zip and run
   `PhoneGlide Desktop.exe`.
 - **macOS:** open the DMG, drag PhoneGlide to Applications, and on first launch

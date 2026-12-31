@@ -6,9 +6,9 @@ milestone has a scope, a definition of done, and testing gates. Dates are
 deliberately omitted; milestones are sequential and can overlap only when the
 testing gates of the earlier milestone stay green.
 
-> **Status (PhoneGlide 1.1.0):** PhoneGlide 1.0.0 shipped the local daemon,
+> **Status (PhoneGlide 1.1.1):** PhoneGlide 1.0.0 shipped the local daemon,
 > web UI, Tauri shell, Android mirroring/app windows, iOS 27+ CoreDevice
-> mirroring, and packages for Linux, Windows, and macOS. Version 1.1.0 focuses
+> mirroring, and packages for Linux, Windows, and macOS. Version 1.1.1 focuses
 > on trust, reliability, remembered-device reconnect, Android quality updates,
 > and UI/accessibility polish. The milestone sections below remain the full
 > product roadmap: shipped items are called out in their section, and open
@@ -16,7 +16,7 @@ testing gates of the earlier milestone stay green.
 > when the definition of done and testing gate pass on the hardware in
 > [TESTING.md](TESTING.md).
 
-## Shipped in 1.1.0 — reliability, reconnect, and quality updates
+## Shipped in 1.1.1 — reliability, reconnect, and quality updates
 
 - **Security/trust hardening:** loopback-only `serve` by default (explicit
   `--allow-remote` opt-in), token no longer logged, one-time browser bootstrap
@@ -50,7 +50,7 @@ testing gates of the earlier milestone stay green.
   UI, mobile overlay accessible labels, safer modals/iframes, focus and
   contrast fixes, Sticker Book z-index/skip-link fixes, and iOS viewer/token
   bootstrap support.
-- **Release engineering:** version 1.1.0; release notes and docs updated.
+- **Release engineering:** version 1.1.1; release notes and docs updated.
 
 ## Remaining roadmap focus (next planned milestones)
 
@@ -224,14 +224,17 @@ network topologies where direct connections are impossible.
 - **Stored endpoints:** persist the last known wireless ADB endpoint per
   device (address, port, transport, last seen) and attempt reconnect with
   backoff; never store pairing private keys; allow forget/prune. **Shipped in
-  1.1.0:** saved endpoints reconnect at startup, on Refresh, and on a 15-second
+  1.1.1:** saved endpoints reconnect at startup, on Refresh, and on a 15-second
   background retry; stale Android wireless-debugging ports are refreshed from
   mDNS on the same host; remembered offline endpoints are listed in the UI.
   **Still open:** per-device last-seen metadata, explicit Forget action, and
   iOS wireless device records beyond RemotePairing discovery.
-- **Android mirror quality updates:** changing the mirror quality profile
-  restarts active Android scrcpy windows with the updated
-  `--max-size`/`--video-bit-rate`/`--max-fps` arguments. **Shipped in 1.1.0.**
+- **Android mirror quality updates:** Auto/Adaptive keeps full native size on
+  USB and Wi-Fi (no `--max-size` cap), so wireless windows scale like USB;
+  explicit profiles restart active Android scrcpy windows with the updated
+  `--max-size`/`--video-bit-rate`/`--max-fps` arguments. Quality is selectable
+  from the hero bar, active session cards, Apps panel toolbar, and Features.
+  **Shipped in 1.1.1.**
 - **Android 11+ wireless debugging quirks:** pairing port differs from
   connect port; ports change after reboot/toggling; "Wireless debugging"
   must stay enabled; mDNS may be blocked on some networks; keep explicit

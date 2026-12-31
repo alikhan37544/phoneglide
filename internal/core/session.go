@@ -296,8 +296,9 @@ func defaultTitle(dev model.Device, req model.SessionRequest) string {
 	return base
 }
 
-// androidQualityArgs maps a mirror quality profile to scrcpy limits. Auto uses
-// a lighter stream on Wi-Fi/hotspot links and full quality on USB.
+// androidQualityArgs maps a mirror quality profile to scrcpy limits. Auto keeps
+// the native resolution on every transport so Wi-Fi windows scale/fill exactly
+// like USB; bandwidth/quality tradeoffs are explicit profiles.
 func androidQualityArgs(dev model.Device, quality string) (maxSize int, bitRate string, maxFPS int) {
 	switch strings.ToLower(strings.TrimSpace(quality)) {
 	case "high_fps":
@@ -309,9 +310,6 @@ func androidQualityArgs(dev model.Device, quality string) (maxSize int, bitRate 
 	case "data_saver":
 		return 720, "800K", 30
 	default: // auto
-		if dev.Transport == model.TransportWiFi || dev.Transport == model.TransportBluetooth {
-			return 1280, "4M", 60
-		}
 		return 0, "", 60
 	}
 }

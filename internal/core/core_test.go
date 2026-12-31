@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/alikhan37544/phoneglide/internal/android"
@@ -97,6 +98,20 @@ func TestBuildAndroidArgsQualityProfiles(t *testing.T) {
 	}
 	if contains(args, "--max-size=1280") || contains(args, "--max-fps=60") == false {
 		t.Errorf("auto USB args unexpected: %v", args)
+	}
+	wifi := dev
+	wifi.Transport = model.TransportWiFi
+	args, err = buildAndroidArgs(wifi, model.SessionRequest{Kind: model.KindMirror}, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range args {
+		if strings.HasPrefix(a, "--max-size") || strings.HasPrefix(a, "--video-bit-rate") {
+			t.Errorf("auto Wi-Fi must stay full-size like USB, got %q in %v", a, args)
+		}
+	}
+	if !contains(args, "--max-fps=60") {
+		t.Errorf("auto Wi-Fi missing --max-fps=60: %v", args)
 	}
 }
 
