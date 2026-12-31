@@ -50,7 +50,7 @@ local-first, cross-platform phone companion for Android and iPhone.
   24.04+/Debian 13+ with WebKitGTK 4.1), or extract the tarball and run
   `./install.sh` for a user-local install.
 - **Windows:** run `PhoneGlide-1.0.0-windows-amd64-setup.exe` (per-user, no
-  admin rights needed), or extract the portable zip and run `PhoneGlide.exe`.
+  admin rights needed), or extract the portable zip and run `PhoneGlide Desktop.exe`.
 - **macOS:** open the DMG, drag PhoneGlide to Applications, and right-click →
   Open the first time (ad-hoc signed, not notarized).
 

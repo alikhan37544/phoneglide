@@ -25,7 +25,7 @@ BrandingText "PhoneGlide ${VERSION}"
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\PhoneGlide.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\PhoneGlide Desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch PhoneGlide"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -39,28 +39,28 @@ BrandingText "PhoneGlide ${VERSION}"
 Section "PhoneGlide" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
-  File "PhoneGlide.exe"
+  File "PhoneGlide Desktop.exe"
   File "phoneglide.exe"
   File "README.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\PhoneGlide"
-  CreateShortCut "$SMPROGRAMS\PhoneGlide\PhoneGlide.lnk" "$INSTDIR\PhoneGlide.exe" "" "$INSTDIR\PhoneGlide.exe" 0
+  CreateShortCut "$SMPROGRAMS\PhoneGlide\PhoneGlide.lnk" "$INSTDIR\PhoneGlide Desktop.exe" "" "$INSTDIR\PhoneGlide Desktop.exe" 0
   CreateShortCut "$SMPROGRAMS\PhoneGlide\Uninstall PhoneGlide.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\PhoneGlide.lnk" "$INSTDIR\PhoneGlide.exe" "" "$INSTDIR\PhoneGlide.exe" 0
+  CreateShortCut "$DESKTOP\PhoneGlide.lnk" "$INSTDIR\PhoneGlide Desktop.exe" "" "$INSTDIR\PhoneGlide Desktop.exe" 0
 
   WriteRegStr HKCU "Software\PhoneGlide" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "DisplayName" "PhoneGlide"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "Publisher" "PhoneGlide"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "DisplayIcon" "$INSTDIR\PhoneGlide.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "DisplayIcon" "$INSTDIR\PhoneGlide Desktop.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "NoModify" "1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneGlide" "NoRepair" "1"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$INSTDIR\PhoneGlide.exe"
+  Delete "$INSTDIR\PhoneGlide Desktop.exe"
   Delete "$INSTDIR\phoneglide.exe"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\Uninstall.exe"

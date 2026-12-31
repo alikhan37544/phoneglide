@@ -9,8 +9,9 @@ No administrator rights are required.
 
 Portable use
 ------------
-Extract the zip and run PhoneGlide.exe. Keep phoneglide.exe in the same folder:
-the desktop app starts it automatically as the local daemon.
+Extract the zip and run PhoneGlide Desktop.exe. Keep phoneglide.exe in the same
+folder: the desktop app starts it automatically as the local daemon (and the
+phoneglide.exe CLI stays available for doctor/devices commands).
 
 Requirements
 ------------

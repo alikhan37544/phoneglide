@@ -94,11 +94,11 @@ jobs:
       - name: Stage Windows files
         shell: pwsh
         run: |
-          Copy-Item "desktop/target/release/phoneglide-desktop.exe" "build/PhoneGlide.exe"
+          Copy-Item "desktop/target/release/phoneglide-desktop.exe" "build/PhoneGlide Desktop.exe"
           Copy-Item "packaging/windows/README.txt" "build/README.txt"
           Copy-Item "desktop/icons/icon.ico" "build/icon.ico"
           Copy-Item "packaging/windows/PhoneGlide.nsi" "build/PhoneGlide.nsi"
-          Compress-Archive -Path "build/PhoneGlide.exe", "build/phoneglide.exe", "build/README.txt" -DestinationPath "dist/PhoneGlide-$env:VERSION-windows-amd64.zip"
+          Compress-Archive -Path "build/PhoneGlide Desktop.exe", "build/phoneglide.exe", "build/README.txt" -DestinationPath "dist/PhoneGlide-$env:VERSION-windows-amd64.zip"
       - name: Install NSIS
         shell: pwsh
         run: choco install nsis -y --no-progress
