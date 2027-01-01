@@ -714,7 +714,7 @@ fn apply_window_placement(
             let _ = window.set_size(PhysicalSize::new(width, height));
             let _ = window.set_position(PhysicalPosition::new(x, y));
             if saved.maximized {
-                let _ = window.set_maximized(true);
+                let _ = window.maximize();
             }
             return;
         }
