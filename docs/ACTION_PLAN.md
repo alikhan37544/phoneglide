@@ -69,11 +69,12 @@ when the code + tests are in place. Sections are ordered by risk.
       the existing window (`internal/core/session.go`, `internal/core/core.go`).
 - [x] Remembered wireless endpoints auto-reconnect on startup, Refresh, and a
       15-second background retry; stale wireless-debugging ports resolve via
-      current mDNS services on the same host (`internal/core/core.go`,
-      `cmd/phoneglide/main.go`).
+      current mDNS services on the same host and a direct mDNS fallback
+      (`internal/core/core.go`, `internal/connect/mdns.go`, `cmd/phoneglide/main.go`).
 - [x] Saved/remembered endpoints exposed in `/api/state` and UI; offline saved
-      devices shown in sidebar and Direct connect form (`internal/model/model.go`,
-      `web/app.js`).
+      devices shown in sidebar and Direct connect form; explicit Forget action
+      and persisted iPhone Wi-Fi records (`internal/model/model.go`,
+      `internal/connect/remembered.go`, `web/app.js`).
 - [x] Frontend request timeouts via `AbortController`; poll/refresh race guard;
       mirror-quality request sequence guard (`web/app.js`).
 - [x] Async pairing/connect/features completions no longer close an unrelated
@@ -88,6 +89,12 @@ when the code + tests are in place. Sections are ordered by risk.
       containment.
 - [x] Doctor reports `ideviceinfo`, `qrencode`, `ifuse`, and exits non-zero
       when required Android tools (`adb`/`scrcpy`) are missing.
+
+### Done — automatic dependency setup
+- [x] Startup prompt plus one-click automatic per-user installation of `adb`,
+      `scrcpy` 5.x, and `pymobiledevice3` with download progress, checksum
+      verification, managed-tool resolution, and retry (`internal/deps/`,
+      `internal/tools/tools.go`, `web/app.js`, `docs/API.md`).
 
 ### Still open
 - [ ] Proper APG tab semantics/keyboard behavior in Add-device modal.

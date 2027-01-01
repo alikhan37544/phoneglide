@@ -85,13 +85,17 @@ drwxrws---  4 u0_a0 media_rw 3452 2026-12-25 09:23 Download
 lrw-r--r--  1 root root 21 2009-01-01 05:30 link -> /storage/self/primary
 `
 	entries := ParseLS(out, "/sdcard")
-	if len(entries) != 3 {
+	if len(entries) != 4 {
 		t.Fatalf("got %d entries: %+v", len(entries), entries)
 	}
+	foundHidden := false
 	for _, e := range entries {
 		if e.Name == ".hidden" {
-			t.Fatalf("hidden entry should be omitted: %+v", e)
+			foundHidden = true
 		}
+	}
+	if !foundHidden {
+		t.Fatalf("hidden entry should be listed: %+v", entries)
 	}
 	if entries[0].Name != "Download" || !entries[0].IsDir || entries[0].Path != "/sdcard/Download" {
 		t.Fatalf("dir not sorted first: %+v", entries[0])

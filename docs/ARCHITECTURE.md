@@ -26,7 +26,7 @@ PhoneGlide is a local daemon plus one or more thin clients. The daemon owns devi
 
 PhoneGlide distinguishes **workspace windows** from **native mirror windows**.
 
-- **Native mirror windows** are real OS windows owned by `scrcpy` (Android) or the device viewer web server (iOS 27+ `serve-vnc` with PhoneGlide's built-in viewer by default; optional `serve-web`). The daemon launches and supervises them as sessions. Each Android app launch uses its own `scrcpy --new-display --flex-display --start-app=<pkg>` process, so several apps can be open simultaneously, each with an independent virtual display.
+- **Native mirror windows** are real OS windows owned by `scrcpy` (Android) or the device viewer web server (iOS 27+ `serve-vnc` with PhoneGlide's built-in viewer by default; optional `serve-web`). The daemon launches and supervises them as sessions. Each Android app launch uses its own `scrcpy --new-display --start-app=<pkg>` process, so several apps can be open simultaneously, each with an independent virtual display. App windows whose launcher activity allows rotation use a flex display (`--flex-display --render-fit=letterbox`) so they reflow and fill any window size/shape, including maximized and fullscreen. Orientation-locked apps (detected from the launcher activity's manifest `screenOrientation`) use a fixed virtual display instead, avoiding the scrcpy 5.x flex rotation/resize feedback loop, and `--render-fit=letterbox` scales them upright when resized or maximized on Windows, Linux, and macOS. Flex app/desktop windows do not apply a `--max-size` cap because the virtual display must be able to match the window dimensions.
 - **Workspace panels** are in-app overlays inside the main PhoneGlide window (apps, files, device details, and the iPhone viewer). They share the same daemon session and refresh through the API; a separate-window button is available for multi-monitor use.
 
 Closing the browser tab does not stop the daemon or native mirror windows. `DELETE /api/sessions/{id}` (or Stop in the UI) stops a session; stopping an already ended session dismisses it. The daemon shuts down all child sessions on exit.
@@ -36,8 +36,9 @@ Closing the browser tab does not stop the daemon or native mirror windows. `DELE
 - Discovery: `adb devices -l` every refresh with a short metadata cache.
 - Device identity: `android:<adb-serial>`.
 - Mirror: `scrcpy -s <serial> --window-title <title> ...`.
-- App window: `scrcpy -s <serial> --new-display=WxH/DPI --flex-display --start-app=<package> --keep-active --window-title ...`.
-- Desktop mode: `scrcpy -s <serial> --new-display=WxH/DPI --flex-display --keep-active --window-title ...`; the Android launcher can be started explicitly as an app window if needed.
+- Rotatable app window: `scrcpy -s <serial> --new-display=WxH/DPI --flex-display --render-fit=letterbox --start-app=<package> --keep-active --window-title ...`.
+- Orientation-locked app window: same without `--flex-display` (Android rotates the fixed virtual display once to the app's orientation and the window scales upright).
+- Desktop mode: `scrcpy -s <serial> --new-display=WxH/DPI --flex-display --render-fit=letterbox --keep-active --window-title ...`; the Android launcher can be started explicitly as an app window if needed.
 - Files: `adb shell ls -la`, `adb pull`, `adb push`, `adb shell rm` with argument validation and path containment.
 - Wireless: mDNS via `adb mdns services`; pairing via `adb pair host:port code`; connecting via `adb connect host:port`.
 - Bluetooth: host-side Linux BlueZ (`bluetoothctl`) for discovery/pairing, then NetworkManager (`nmcli`) to join the phone's Bluetooth PAN/tethering network. Once an IP is obtained, ADB wireless connect uses the gateway/phone address on port 5555 (Android 10 and older) or mDNS-discovered wireless debugging.

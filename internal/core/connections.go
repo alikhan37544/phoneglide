@@ -23,12 +23,12 @@ func (c *Core) setMDNSError(err error) {
 }
 
 func (c *Core) mdnsServices(ctx context.Context) []model.MDNSService {
-	if c.android.ADB == "" {
+	if c.android.ADBPath() == "" {
 		return []model.MDNSService{}
 	}
 	mdnsCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 	defer cancel()
-	svcs, err := c.androidConn.DiscoverMDNS(mdnsCtx)
+	svcs, err := c.androidConnect().DiscoverMDNS(mdnsCtx)
 	c.setMDNSError(err)
 	out := make([]model.MDNSService, 0, len(svcs))
 	for _, s := range svcs {
@@ -79,6 +79,7 @@ func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[
 		for _, d := range existing {
 			if d.Serial == addr || d.Address == addr {
 				_ = c.addSaved(addr)
+				c.rememberAndroid(addr, "", dev.Name)
 				c.Devices(ctx, true)
 				return map[string]any{
 					"ok": true, "message": fmt.Sprintf("%s is already connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
@@ -93,13 +94,18 @@ func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[
 	}
 	var connected bool
 	var lastErr error
-	for attempt := 0; attempt < 4; attempt++ {
-		select {
-		case <-ctx.Done():
-			attempt = 4
-		case <-time.After(600 * time.Millisecond):
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 400 * time.Millisecond):
+			}
 		}
-		if _, connErr := c.androidConn.Connect(ctx, addr); connErr == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, connErr := c.androidConnect().Connect(ctx, addr); connErr == nil {
 			connected = true
 			break
 		} else {
@@ -114,9 +120,10 @@ func (c *Core) EnableAndroidWireless(ctx context.Context, deviceID string) (map[
 		return nil, fmt.Errorf("adbd is now listening on %s (%s), but PhoneGlide could not connect: %s", addr, msg, hint)
 	}
 	_ = c.addSaved(addr)
+	c.rememberAndroid(addr, "", dev.Name)
 	c.Devices(ctx, true)
 	return map[string]any{
-		"ok": true, "message": fmt.Sprintf("%s is now connected over Wi-Fi at %s — you can unplug the cable", dev.Name, addr),
+		"ok": true, "message": fmt.Sprintf("%s is now connected over Wi-Fi at %s — you can unplug the cable. Note: legacy ADB port 5555 is unencrypted on your LAN until the phone reboots or adb usb is run; prefer Wireless debugging pairing when available.", dev.Name, addr),
 		"wireless": true, "address": addr,
 	}, nil
 }
@@ -153,6 +160,7 @@ func (c *Core) EnableIOSWireless(ctx context.Context, deviceID string) (map[stri
 	// raw wireless list because the USB entry intentionally hides the Wi-Fi
 	// duplicate while the cable is still plugged in.
 	foundWireless := false
+	rememberedAddress := ""
 	for attempt := 0; attempt < 5; attempt++ {
 		infos := c.ios.WirelessInfosFresh(ctx)
 		for _, info := range infos {
@@ -162,15 +170,35 @@ func (c *Core) EnableIOSWireless(ctx context.Context, deviceID string) (map[stri
 			}
 		}
 		if foundWireless {
+			rememberedAddress = c.ios.WirelessEndpoint(dev.Serial)
+			if rememberedAddress == "" {
+				for _, info := range infos {
+					if info.UDID == dev.Serial {
+						rememberedAddress = c.ios.WirelessEndpoint(info.UDID)
+						break
+					}
+				}
+			}
+			if rememberedAddress == "" {
+				for _, info := range infos {
+					if strings.EqualFold(info.Name, dev.Name) {
+						rememberedAddress = c.ios.WirelessEndpoint(info.UDID)
+						break
+					}
+				}
+			}
+			break
+		}
+		if ctx.Err() != nil {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			attempt = 5
 		case <-time.After(700 * time.Millisecond):
 		}
 	}
 	c.Devices(ctx, true)
+	c.rememberIOS(dev.Serial, dev.Name, rememberedAddress)
 	if !foundWireless {
 		return map[string]any{
 			"ok": true, "message": msg + "; waiting for the iPhone to appear on Wi-Fi (keep both on the same network and press Refresh)", "wireless": false,
@@ -215,11 +243,13 @@ func (c *Core) BluetoothConnect(ctx context.Context, address string, port int) (
 	if err != nil {
 		return adbAddr, "", err
 	}
-	connectMsg, connErr := c.androidConn.Connect(ctx, adbAddr)
+	c.syncToolPaths()
+	connectMsg, connErr := c.androidConnect().Connect(ctx, adbAddr)
 	if connErr != nil {
 		return adbAddr, msg, fmt.Errorf("Bluetooth network is up at %s (%s), but ADB wireless connect failed: %v. Enable Wireless debugging or run adb tcpip 5555 over USB first", adbAddr, msg, connErr)
 	}
 	_ = c.addSaved(adbAddr)
+	c.rememberAndroid(adbAddr, "", "")
 	c.Devices(ctx, true)
 	return adbAddr, connectMsg, nil
 }

@@ -334,7 +334,7 @@ func TestPairAndConnectSuccessMatchesHost(t *testing.T) {
 	}
 }
 
-func TestPairAndConnectFallbackFreshest(t *testing.T) {
+func TestPairAndConnectPollsUntilMatchingHost(t *testing.T) {
 	var mdnsCalls int
 	fr := &fakeRunner{run: func(name string, args []string) ([]byte, error) {
 		switch args[0] {
@@ -343,11 +343,12 @@ func TestPairAndConnectFallbackFreshest(t *testing.T) {
 		case "mdns":
 			mdnsCalls++
 			if mdnsCalls == 1 {
-				return []byte("List of discovered mdns services\n"), nil
+				return []byte("List of discovered mdns services\n" +
+					"other\t_adb-tls-connect._tcp\t192.168.1.30:5555\n"), nil
 			}
 			return []byte("List of discovered mdns services\n" +
-				"a\t_adb-tls-connect._tcp\t192.168.1.20:5555\n" +
-				"b\t_adb-tls-connect._tcp\t192.168.1.30:5555\n"), nil
+				"other\t_adb-tls-connect._tcp\t192.168.1.30:5555\n" +
+				"phone\t_adb-tls-connect._tcp\t192.168.1.8:43965\n"), nil
 		case "connect":
 			return []byte("connected to " + args[1]), nil
 		}
@@ -358,7 +359,7 @@ func TestPairAndConnectFallbackFreshest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PairAndConnect error: %v", err)
 	}
-	if paired != "Successfully paired" || connected != "192.168.1.30:5555" {
+	if paired != "Successfully paired" || connected != "192.168.1.8:43965" {
 		t.Fatalf("paired=%q connected=%q", paired, connected)
 	}
 	if mdnsCalls < 2 {

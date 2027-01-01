@@ -1,4 +1,28 @@
-# PhoneGlide 1.1.2
+# PhoneGlide 1.2.0
+
+**One desktop, every phone.** PhoneGlide 1.2.0 is a major Windows reliability, security, Android windowing, and dependency-provisioning update.
+
+## Highlights in 1.2.0
+
+- **Automatic dependency setup (prompt-first):** Android (`adb`, `scrcpy 5.2`) and iOS (`pymobiledevice3`) tools install per-user into `%APPDATA%\phoneglide\tools` with progress, checksum verification, optional iOS classification, and repair support — no administrator rights.
+- **Android app windows fixed:** rotatable apps (YouTube Music, etc.) use flex displays and fill any window shape/size including fullscreen; orientation-locked apps (Suno) use fixed displays and scale/letterbox upright without the rotation/flicker loop. Main-display quality `--max-size` caps are restored.
+- **iPhone mirror reliability on Windows:** automatic compatibility patch for the `pymobiledevice3` VNC `os.dup` crash; improved viewer DPR, reconnect, input/IME, stuck-key cleanup, ticket-based WebSocket auth, and viewer actions.
+- **Windows process and startup hardening:** process-tree termination on stop/cancel, parallel session shutdown, child-exit/identity/version verification in the desktop shell, PerMonitorV2 manifest, rotating daemon logs, persisted window placement, and a 10-second graceful shutdown budget.
+- **Windows networking/mDNS:** native default-route detection, tether detection, QM+QU multicast queries on port 5353, IPv6 handling, stricter DNS parsing, deterministic discovery, and host-matched wireless pairing.
+- **Security and persistence:** loopback Host/Origin enforcement, single-use ticket downloads/WebSockets, loopback health identity, Windows DACL for token/config, exclusive token creation, atomic writes with Windows retry, corrupt-file quarantine, scoped Forget matching, safe archive extraction, and HTTPS-only checksum-verified downloads.
+- **Installer/upgrade:** NSIS stops running apps before upgrade/uninstall, optional removal of user data/tools, WebView2 detection, App Paths for the CLI, LICENSE/README/version metadata, and release artifact/checksum verification.
+
+## Downloads (1.2.0)
+
+| Platform | Package |
+| --- | --- |
+| Linux x86_64 | `PhoneGlide-1.2.0-linux-amd64.deb` · `PhoneGlide-1.2.0-linux-amd64.tar.gz` |
+| Windows x64 | `PhoneGlide-1.2.0-windows-amd64-setup.exe` · `PhoneGlide-1.2.0-windows-amd64.zip` |
+| macOS 11+ universal | `PhoneGlide-1.2.0-macos-universal.dmg` · `PhoneGlide-1.2.0-macos-universal.zip` |
+
+`SHA256SUMS.txt` is included with every release.
+
+## PhoneGlide 1.1.2 — previous release
 
 **One desktop, every phone.** PhoneGlide 1.1.2 fixes Android app names so the app drawer and native app-window titles show the real installed app label instead of package-derived names.
 
@@ -7,6 +31,16 @@
 - **Real Android application names:** PhoneGlide now resolves each Android app's `android:label` from its APK manifest/resources (falling back to a humanized package name only when metadata is unavailable). Names like `Level Devil`, `Subway Surf`, `YouTube Music`, `Swiggy`, and `Zomato` appear in the app drawer, search, launch toasts, and native scrcpy window titles (`PhoneGlide — Level Devil`) instead of names like `Game`, `Subwaysurf`, or `com.kiloo.subwaysurf`.
 - Labels are cached per package/APK path in `android_app_labels.json` under the PhoneGlide config directory (0600), so the first app-drawer load resolves names and later opens are instant.
 - The app drawer shows a longer timeout on first resolution over wireless links and humanizes any remaining unresolved package names in every theme (including Sticker Book).
+
+## Downloads (1.1.2)
+
+| Platform | Package |
+| --- | --- |
+| Linux x86_64 | `PhoneGlide-1.1.2-linux-amd64.deb` · `PhoneGlide-1.1.2-linux-amd64.tar.gz` |
+| Windows x64 | `PhoneGlide-1.1.2-windows-amd64-setup.exe` · `PhoneGlide-1.1.2-windows-amd64.zip` |
+| macOS 11+ universal | `PhoneGlide-1.1.2-macos-universal.dmg` · `PhoneGlide-1.1.2-macos-universal.zip` |
+
+`SHA256SUMS.txt` is included with every release.
 
 ## Fixed in 1.1.1 (Android wireless scaling + options)
 
@@ -123,10 +157,10 @@ daemon/desktop trust model is tighter.
 
 ## Install in one minute
 
-- **Linux:** `sudo apt install ./PhoneGlide-1.1.2-linux-amd64.deb` (Ubuntu
+- **Linux:** `sudo apt install ./PhoneGlide-1.2.0-linux-amd64.deb` (Ubuntu
   24.04+/Debian 13+ with WebKitGTK 4.1), or extract the tarball and run
   `./install.sh` for a user-local install.
-- **Windows:** run `PhoneGlide-1.1.2-windows-amd64-setup.exe` (per-user, no
+- **Windows:** run `PhoneGlide-1.2.0-windows-amd64-setup.exe` (per-user, no
   admin rights needed), or extract the portable zip and run
   `PhoneGlide Desktop.exe`.
 - **macOS:** open the DMG, drag PhoneGlide to Applications, and on first launch

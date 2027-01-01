@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local",
+  "description": "Bundled local PhoneGlide pages (for example error.html) may retry/quit or read local daemon info. Local origin only; not granted to remote daemon pages.",
+  "windows": ["*"],
+  "permissions": [
+    "allow-quit-app",
+    "allow-retry-setup",
+    "allow-daemon-info"
+  ]
+}

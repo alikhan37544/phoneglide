@@ -124,6 +124,25 @@ func (c *Core) updateSession(id string, fn func(*model.Session)) {
 	}
 }
 
+func (c *Core) stopEntry(e *sessionEntry, wait time.Duration) bool {
+	if e == nil {
+		return true
+	}
+	e.cancel()
+	select {
+	case <-e.done:
+		return true
+	case <-time.After(wait):
+		forceKillCommand(e.cmd)
+		select {
+		case <-e.done:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+}
+
 func (c *Core) StopSession(id string) error {
 	c.mu.Lock()
 	e, ok := c.sessions[id]
@@ -139,13 +158,8 @@ func (c *Core) StopSession(id string) error {
 		c.mu.Unlock()
 		return nil
 	}
-	done := e.done
-	cancel := e.cancel
 	c.mu.Unlock()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(4 * time.Second):
+	if !c.stopEntry(e, 4*time.Second) {
 		return errors.New("session did not stop in time")
 	}
 	return nil
@@ -179,18 +193,50 @@ func (c *Core) Close() {
 		entries = append(entries, e)
 	}
 	c.mu.Unlock()
+	if deps := c.dependencyManager(); deps != nil {
+		deps.Close()
+	}
 	for _, e := range entries {
 		e.cancel()
 	}
-	for _, e := range entries {
-		select {
-		case <-e.done:
-		case <-time.After(2 * time.Second):
-			forceKillCommand(e.cmd)
+	deadline := time.After(2 * time.Second)
+	waitEntries := func() []*sessionEntry {
+		var remaining []*sessionEntry
+		for _, e := range entries {
 			select {
 			case <-e.done:
-			case <-time.After(1 * time.Second):
+			default:
+				remaining = append(remaining, e)
 			}
+		}
+		return remaining
+	}
+	for {
+		remaining := waitEntries()
+		if len(remaining) == 0 {
+			return
+		}
+		select {
+		case <-deadline:
+			entries = remaining
+			goto force
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+force:
+	for _, e := range entries {
+		forceKillCommand(e.cmd)
+	}
+	killDeadline := time.After(2 * time.Second)
+	for {
+		remaining := waitEntries()
+		if len(remaining) == 0 {
+			return
+		}
+		select {
+		case <-killDeadline:
+			return
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }
@@ -248,12 +294,12 @@ func (c *Core) StartSession(ctx context.Context, req model.SessionRequest) (*mod
 			}
 		}
 	}
-	if !f.Audio {
+	if !f.Audio || !dev.Capabilities.Audio {
 		req.Options.NoAudio = true
 	}
 	switch dev.Driver {
 	case model.DriverAndroid:
-		return c.startAndroidSession(req, dev)
+		return c.startAndroidSession(ctx, req, dev)
 	case model.DriverIOS:
 		return c.startIOSSession(req, dev)
 	default:
@@ -315,11 +361,24 @@ func androidQualityArgs(dev model.Device, quality string) (maxSize int, bitRate 
 }
 
 func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string) ([]string, error) {
+	return buildAndroidArgsWithFlex(dev, req, quality, req.Kind != model.KindMirror)
+}
+
+// buildAndroidArgsWithFlex builds scrcpy arguments. flex enables a resizable
+// virtual display that tracks the window (for apps that can reflow); pass
+// false for orientation-locked apps so Android rotates once and scrcpy
+// letterbox-scales the result instead of entering a rotation/resize loop when
+// the window is maximized or reshaped.
+func buildAndroidArgsWithFlex(dev model.Device, req model.SessionRequest, quality string, flex bool) ([]string, error) {
 	if dev.Capabilities.Mirror == false {
 		return nil, errors.New("device does not support mirroring in its current state")
 	}
 	title := defaultTitle(dev, req)
 	args := []string{"-s", dev.Serial, "--window-title", title}
+	// Keep Android video letterboxed and smoothly scaled whenever the window
+	// is resized, maximized, or fullscreened. Scrcpy 5.x defaults flex displays
+	// to "unscaled", which leaves content at 1:1 inside larger windows.
+	args = append(args, "--render-fit=letterbox")
 	opts := req.Options
 	if opts.AlwaysOnTop {
 		args = append(args, "--always-on-top")
@@ -331,12 +390,17 @@ func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string
 		args = append(args, "-f")
 	}
 	profileSize, profileBitRate, profileFPS := androidQualityArgs(dev, quality)
-	maxSize := opts.MaxSize
-	if maxSize <= 0 {
-		maxSize = profileSize
-	}
-	if maxSize > 0 {
-		args = append(args, fmt.Sprintf("--max-size=%d", clampInt(maxSize, 256, 7680, 0)))
+	// For flex displays the virtual display must be able to match the window
+	// in any shape, so --max-size must not cap its dimensions. Bitrate and FPS
+	// quality limits still apply.
+	if !flex {
+		maxSize := opts.MaxSize
+		if maxSize <= 0 {
+			maxSize = profileSize
+		}
+		if maxSize > 0 {
+			args = append(args, fmt.Sprintf("--max-size=%d", clampInt(maxSize, 256, 7680, 0)))
+		}
 	}
 	br := strings.TrimSpace(opts.BitRate)
 	if br == "" {
@@ -371,9 +435,13 @@ func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string
 		w := clampInt(req.Width, 320, 7680, 1280)
 		h := clampInt(req.Height, 320, 7680, 900)
 		dpi := clampInt(req.DPI, 72, 640, 160)
+		args = append(args, fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi))
+		if flex {
+			args = append(args, "--flex-display")
+		}
+		// Do not add --capture-orientation=@: locking capture to the initial
+		// orientation makes portrait apps render sideways.
 		args = append(args,
-			fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi),
-			"--flex-display",
 			"--start-app="+req.Package,
 			"--keep-active",
 			"--no-vd-system-decorations",
@@ -386,11 +454,11 @@ func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string
 		w := clampInt(req.Width, 320, 7680, 1600)
 		h := clampInt(req.Height, 320, 7680, 1000)
 		dpi := clampInt(req.DPI, 72, 640, 160)
-		args = append(args,
-			fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi),
-			"--flex-display",
-			"--keep-active",
-		)
+		args = append(args, fmt.Sprintf("--new-display=%dx%d/%d", w, h, dpi))
+		if flex {
+			args = append(args, "--flex-display")
+		}
+		args = append(args, "--keep-active")
 		return args, nil
 	case model.KindIOSMirror, model.KindAirPlay:
 		return nil, fmt.Errorf("session kind %q is not supported on Android", req.Kind)
@@ -399,8 +467,9 @@ func buildAndroidArgs(dev model.Device, req model.SessionRequest, quality string
 	}
 }
 
-func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (*model.Session, error) {
-	if c.android.Scrcpy == "" {
+func (c *Core) startAndroidSession(ctx context.Context, req model.SessionRequest, dev model.Device) (*model.Session, error) {
+	scrcpy := c.android.ScrcpyPath()
+	if scrcpy == "" {
 		return nil, errors.New("scrcpy is not installed or not on PATH; install scrcpy 5.x")
 	}
 	launchKey := fmt.Sprintf("android|%s|%s|%s", dev.ID, req.Kind, req.Package)
@@ -410,6 +479,7 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 	defer c.releaseLaunch(launchKey)
 
 	currentQuality := c.settings.Get().MirrorQuality
+	req.Options.NoAudio = req.Options.NoAudio || !c.features().Audio || !dev.Capabilities.Audio
 	// Reuse an already running window instead of spawning duplicates. If the
 	// mirror quality changed, restart the active window so scrcpy receives the
 	// new --max-size/--video-bit-rate/--max-fps arguments.
@@ -431,41 +501,63 @@ func (c *Core) startAndroidSession(req model.SessionRequest, dev model.Device) (
 	}
 	c.mu.Unlock()
 	for _, old := range stale {
-		c.stopAndRemoveEntry(old)
+		id := old.session.ID
+		c.mu.Lock()
+		cur, ok := c.sessions[id]
+		stillActive := ok && (cur.session.State == model.SessionStarting || cur.session.State == model.SessionRunning) && cur.session.Quality != currentQuality
+		c.mu.Unlock()
+		if stillActive {
+			c.stopAndRemoveEntry(old)
+		}
 	}
 	f := c.features()
-	if req.Kind == model.KindApp && (!f.MultiWindow || !f.Apps) {
-		return nil, errors.New("app windows are disabled in Settings → Features")
+	if req.Kind == model.KindApp {
+		if !ValidPackage(req.Package) {
+			return nil, errors.New("a valid Android package name is required")
+		}
+		if !f.MultiWindow || !f.Apps {
+			return nil, errors.New("app windows are disabled in Settings → Features")
+		}
 	}
 	if req.Kind == model.KindDesktop && (!f.MultiWindow || !f.VirtualDisplay) {
 		return nil, errors.New("desktop virtual displays are disabled in Settings → Features")
 	}
-	args, err := buildAndroidArgs(dev, req, currentQuality)
+	// Only virtual displays can be flex. A main-display mirror never uses
+	// --flex-display, so it must keep --max-size profile/option limits.
+	flex := false
+	switch req.Kind {
+	case model.KindDesktop:
+		flex = true
+	case model.KindApp:
+		// Orientation-locked apps (Suno, etc.) cannot reflow to arbitrary
+		// window shapes. Flex-resizing them fights their requested rotation,
+		// so open those on a fixed virtual display and letterbox-scale; apps
+		// whose launcher activity is rotatable keep the flex display so they
+		// fill any window size and shape natively.
+		flex = !c.android.AppUsesFixedOrientation(ctx, dev.Serial, req.Package)
+	}
+	if !f.Control {
+		// scrcpy rejects --flex-display together with --no-control.
+		flex = false
+	}
+	args, err := buildAndroidArgsWithFlex(dev, req, currentQuality, flex)
 	if err != nil {
 		return nil, err
 	}
 	if !f.Control {
 		args = append(args, "--no-control")
 	}
-	return c.startProcess(dev, req, c.android.Scrcpy, args, "", 0, false)
+	return c.startProcess(dev, req, scrcpy, args, "", 0, false, currentQuality)
 }
 
 func (c *Core) stopAndRemoveEntry(e *sessionEntry) {
 	if e == nil {
 		return
 	}
-	e.cancel()
-	select {
-	case <-e.done:
-	case <-time.After(2 * time.Second):
-		forceKillCommand(e.cmd)
-		select {
-		case <-e.done:
-		case <-time.After(1 * time.Second):
-		}
-	}
+	id := e.session.ID
+	_ = c.stopEntry(e, 2*time.Second)
 	c.mu.Lock()
-	delete(c.sessions, e.session.ID)
+	delete(c.sessions, id)
 	c.mu.Unlock()
 }
 
@@ -507,7 +599,7 @@ func (c *Core) restartAndroidSessionsForQuality(quality string) {
 		c.stopAndRemoveEntry(e)
 		// Best-effort: if restarting fails, the updated setting still applies
 		// to the next window the user opens.
-		_, _ = c.startAndroidSession(req, dev)
+		_, _ = c.startAndroidSession(context.Background(), req, dev)
 	}
 }
 
@@ -582,7 +674,7 @@ func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*mod
 		if err != nil {
 			return nil, err
 		}
-		session, err := c.startProcess(dev, req, bin, args, "", port, true)
+		session, err := c.startProcess(dev, req, bin, args, "", port, true, c.settings.Get().MirrorQuality)
 		if err != nil {
 			return nil, err
 		}
@@ -609,7 +701,7 @@ func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*mod
 			return nil, err
 		}
 		url := fmt.Sprintf("http://127.0.0.1:%d/", port)
-		return c.startProcess(dev, req, bin, args, url, port, true)
+		return c.startProcess(dev, req, bin, args, url, port, true, c.settings.Get().MirrorQuality)
 	case model.KindAirPlay:
 		if !f.AirPlay {
 			return nil, errors.New("AirPlay mirroring is disabled in Settings → Features")
@@ -619,7 +711,7 @@ func (c *Core) startIOSSession(req model.SessionRequest, dev model.Device) (*mod
 		if err != nil {
 			return nil, err
 		}
-		return c.startProcess(dev, req, bin, args, "", 0, false)
+		return c.startProcess(dev, req, bin, args, "", 0, false, c.settings.Get().MirrorQuality)
 	default:
 		return nil, fmt.Errorf("session kind %q is not supported on iOS; use mirror (resolved automatically), ios-mirror, or airplay", req.Kind)
 	}
@@ -653,7 +745,7 @@ func waitPort(ctx context.Context, addr string, timeout time.Duration) bool {
 	return false
 }
 
-func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin string, args []string, url string, port int, waitForViewer bool) (*model.Session, error) {
+func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin string, args []string, url string, port int, waitForViewer bool, quality string) (*model.Session, error) {
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(sessionCtx, bin, args...)
 	configureProcessGroup(cmd)
@@ -680,7 +772,7 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 			PID:       cmd.Process.Pid,
 			URL:       url,
 			Port:      port,
-			Quality:   c.settings.Get().MirrorQuality,
+			Quality:   quality,
 			CreatedAt: now,
 		},
 		req:    req,
@@ -759,13 +851,27 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 				}
 			})
 			cancel()
+			return nil, errors.New("viewer did not start listening in time")
+		} else if exited {
+			line := output.LastLine()
+			if current, ok := c.GetSession(id); ok && current.Error != "" {
+				line = current.Error
+			}
+			if line == "" {
+				line = "viewer exited before it was ready"
+			}
+			cancel()
+			return nil, errors.New(line)
 		}
 	}
-	if current, ok := c.GetSession(id); ok {
-		return &current, nil
+	c.mu.Lock()
+	if current, ok := c.sessions[id]; ok {
+		out := current.session
+		c.mu.Unlock()
+		return &out, nil
 	}
-	out := entry.session
-	return &out, nil
+	c.mu.Unlock()
+	return nil, errors.New("session disappeared during startup")
 }
 
 func waitViewerPort(ctx context.Context, done <-chan struct{}, addr string, timeout time.Duration) (ready bool, exited bool) {

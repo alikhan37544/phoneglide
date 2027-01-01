@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alikhan37544/phoneglide/internal/winproc"
 )
 
 // HotspotCandidate is a likely phone address to try when the computer is on a
@@ -85,8 +87,85 @@ func ParseRouteGetDefault(output string) (gateway, iface string) {
 	return gateway, iface
 }
 
+// winRouteRow is a platform-independent view of an IPv4 route table row used
+// to pick the default route on Windows. It is kept separate from the syscall
+// structs so the selection logic can be unit-tested on every platform.
+type winRouteRow struct {
+	Gateway        string
+	PrefixLength   uint8
+	Metric         uint32
+	InterfaceIndex uint32
+	InterfaceName  string
+	Loopback       bool
+}
+
+// selectWindowsDefaultRoute chooses the lowest-metric IPv4 default route.
+// Routes with a concrete next hop are preferred over on-link defaults whose
+// next hop is 0.0.0.0; ties are broken deterministically by interface index and
+// name. An on-link default route still yields its interface name with an empty
+// gateway so callers can detect tethering adapters.
+func selectWindowsDefaultRoute(rows []winRouteRow) (gateway, iface string) {
+	best := -1
+	bestOnLink := false
+	for i, row := range rows {
+		if row.Loopback || row.PrefixLength != 0 {
+			continue
+		}
+		raw := strings.TrimSpace(row.Gateway)
+		ip := net.ParseIP(raw)
+		ip4 := ip.To4()
+		if ip == nil || ip4 == nil || ip4.IsLoopback() || ip4.IsMulticast() {
+			continue
+		}
+		onLink := ip4.IsUnspecified()
+		if best == -1 {
+			best, bestOnLink = i, onLink
+			continue
+		}
+		cur := rows[best]
+		if bestOnLink != onLink {
+			if !onLink {
+				best, bestOnLink = i, onLink
+			}
+			continue
+		}
+		if row.Metric != cur.Metric {
+			if row.Metric < cur.Metric {
+				best, bestOnLink = i, onLink
+			}
+			continue
+		}
+		if row.InterfaceIndex != cur.InterfaceIndex {
+			if row.InterfaceIndex < cur.InterfaceIndex {
+				best, bestOnLink = i, onLink
+			}
+			continue
+		}
+		if row.InterfaceName < cur.InterfaceName {
+			best, bestOnLink = i, onLink
+		}
+	}
+	if best == -1 {
+		return "", ""
+	}
+	row := rows[best]
+	ip4 := net.ParseIP(strings.TrimSpace(row.Gateway)).To4()
+	if ip4 == nil || ip4.IsUnspecified() {
+		return "", row.InterfaceName
+	}
+	return ip4.String(), row.InterfaceName
+}
+
 func defaultGateway(ctx context.Context) (gateway, iface string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return "", ""
+	}
 	switch runtime.GOOS {
+	case "windows":
+		return windowsDefaultRoute()
 	case "linux":
 		if data, err := os.ReadFile("/proc/net/route"); err == nil {
 			if gw, dev := ParseLinuxDefaultRoute(string(data)); gw != "" {
@@ -96,7 +175,9 @@ func defaultGateway(ctx context.Context) (gateway, iface string) {
 	case "darwin", "freebsd", "openbsd", "netbsd":
 		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		defer cancel()
-		if out, err := exec.CommandContext(cctx, "route", "-n", "get", "default").Output(); err == nil {
+		cmd := exec.CommandContext(cctx, "route", "-n", "get", "default")
+		winproc.Configure(cmd, false)
+		if out, err := cmd.Output(); err == nil {
 			return ParseRouteGetDefault(string(out))
 		}
 	}
@@ -133,19 +214,49 @@ func localIPv4s() []string {
 }
 
 func tetherInterface(name string) bool {
-	name = strings.ToLower(name)
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return false
+	}
 	for _, prefix := range []string{"usb", "rndis", "bnep", "pan", "bridge"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
 	}
-	return strings.Contains(name, "tether")
+	// Windows reports adapters by friendly name rather than Unix-style device
+	// names. Cover USB/Bluetooth tethering and Wi-Fi Direct / mobile hotspot
+	// virtual adapters ("Local Area Connection* N", "Remote NDIS based
+	// Internet Sharing Device", "Bluetooth Device (Personal Area Network)").
+	for _, token := range []string{
+		"tether",
+		"rndis",
+		"remote ndis",
+		"internet sharing",
+		"usb",
+		"bluetooth",
+		"personal area",
+		"wi-fi direct",
+		"wifi direct",
+		"hotspot",
+		"android",
+		"iphone",
+		"mobile",
+		"local area connection*",
+	} {
+		if strings.Contains(name, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // DetectNetwork inspects the host network without changing any routes or
 // interfaces. It never scans the network; it only reports the default gateway
 // and well-known phone hotspot/tethering addresses.
 func DetectNetwork(ctx context.Context) NetworkInfo {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	info := NetworkInfo{Local: localIPv4s(), HotspotCandidates: []HotspotCandidate{}}
 	gw, iface := defaultGateway(ctx)
 	if net.ParseIP(gw) == nil {

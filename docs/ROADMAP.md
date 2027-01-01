@@ -94,7 +94,7 @@ model that all later work builds on.
   connection panels; token bootstrap via `--open`; browser workspace panels
   stay open independently of native windows.
 - **Android via ADB + scrcpy 5.x**: USB discovery, main-display mirror,
-  multi-window app mode (`--new-display --flex-display --start-app`), desktop
+  multi-window app mode (`--new-display --flex-display --render-fit=letterbox --start-app`), desktop
   virtual display, screenshots, app list/launch, file list/upload/download/
   delete, clipboard get/set.
 - **iOS 27+ mirror via `pymobiledevice3` CoreDevice**: discovery through
@@ -227,8 +227,9 @@ network topologies where direct connections are impossible.
   1.1.2:** saved endpoints reconnect at startup, on Refresh, and on a 15-second
   background retry; stale Android wireless-debugging ports are refreshed from
   mDNS on the same host; remembered offline endpoints are listed in the UI.
-  **Still open:** per-device last-seen metadata, explicit Forget action, and
-  iOS wireless device records beyond RemotePairing discovery.
+  Explicit Forget and persisted iOS wireless device records are now included
+  with the Windows pairing/refresh fixes. **Still open:** per-device last-seen
+  UI metadata and richer iOS unpairing.
 - **Android mirror quality updates:** Auto/Adaptive keeps full native size on
   USB and Wi-Fi (no `--max-size` cap), so wireless windows scale like USB;
   explicit profiles restart active Android scrcpy windows with the updated

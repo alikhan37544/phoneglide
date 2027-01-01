@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/model"
+	"github.com/alikhan37544/phoneglide/internal/winproc"
 )
 
 type Runner interface {
@@ -28,6 +29,7 @@ type ExecRunner struct{}
 
 func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	winproc.Configure(cmd, false)
 	var out limitedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -68,28 +70,55 @@ type deviceMeta struct {
 }
 
 type Driver struct {
-	ADB    string
-	Scrcpy string
-	Runner Runner
+	adbPath    string
+	scrcpyPath string
+	Runner     Runner
+
+	toolsMu sync.RWMutex
 
 	mu    sync.Mutex
 	cache map[string]cachedMeta
 
 	labelsMu sync.Mutex
 	labels   map[string]labelCacheEntry
+
+	orientationMu    sync.Mutex
+	orientationCache map[string]cachedOrientation
 }
 
 func New(adb, scrcpy string) *Driver {
-	d := &Driver{ADB: adb, Scrcpy: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}, labels: map[string]labelCacheEntry{}}
+	d := &Driver{adbPath: adb, scrcpyPath: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}, labels: map[string]labelCacheEntry{}, orientationCache: map[string]cachedOrientation{}}
 	d.loadLabelCache()
 	return d
 }
 
+// UpdateTools refreshes resolved tool paths after runtime dependency
+// installation without recreating the driver.
+func (d *Driver) UpdateTools(adb, scrcpy string) {
+	d.toolsMu.Lock()
+	d.adbPath = adb
+	d.scrcpyPath = scrcpy
+	d.toolsMu.Unlock()
+}
+
+func (d *Driver) ADBPath() string {
+	d.toolsMu.RLock()
+	defer d.toolsMu.RUnlock()
+	return d.adbPath
+}
+
+func (d *Driver) ScrcpyPath() string {
+	d.toolsMu.RLock()
+	defer d.toolsMu.RUnlock()
+	return d.scrcpyPath
+}
+
 func (d *Driver) adb(ctx context.Context, args ...string) ([]byte, error) {
-	if d.ADB == "" {
+	adb := d.ADBPath()
+	if adb == "" {
 		return nil, errors.New("adb is not installed or not on PATH")
 	}
-	out, err := d.Runner.Run(ctx, d.ADB, args...)
+	out, err := d.Runner.Run(ctx, adb, args...)
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -200,7 +229,9 @@ func (d *Driver) meta(ctx context.Context, serial string) deviceMeta {
 
 	command := "settings get global device_name; getprop ro.product.model; getprop ro.build.version.release; " +
 		"getprop ro.build.version.sdk; getprop ro.product.manufacturer; dumpsys battery | grep -m1 '  level:'"
-	out, err := d.shell(ctx, serial, command)
+	mctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	out, err := d.shell(mctx, serial, command)
+	cancel()
 	meta := ParseMetaOutput(string(out))
 	if err != nil && len(bytes.TrimSpace(out)) == 0 {
 		return meta
@@ -218,9 +249,12 @@ func (d *Driver) meta(ctx context.Context, serial string) deviceMeta {
 }
 
 func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
-	if d.ADB == "" {
+	if d.ADBPath() == "" {
 		return nil, errors.New("adb is not installed or not on PATH")
 	}
+	dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ctx = dctx
 	out, err := d.adb(ctx, "devices", "-l")
 	if err != nil {
 		return nil, err
@@ -456,12 +490,16 @@ func ParsePackagePaths(output string) []packagePath {
 // NormalizeSharedPath validates a path exposed through the file API. Only
 // shared storage is accessible; arbitrary filesystem paths are refused.
 func NormalizeSharedPath(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "/sdcard", nil
 	}
-	if strings.ContainsRune(raw, '\x00') || strings.ContainsAny(raw, "\r\n") {
+	if strings.ContainsAny(raw, "\x00\r\n") {
 		return "", errors.New("invalid path")
+	}
+	for _, r := range raw {
+		if r < 0x20 {
+			return "", errors.New("invalid path")
+		}
 	}
 	if !strings.HasPrefix(raw, "/") {
 		return "", errors.New("path must be absolute and under /sdcard")
@@ -491,16 +529,16 @@ func ParseLS(output, base string) []model.FileEntry {
 		if m == nil {
 			continue
 		}
-		name := strings.TrimSpace(m[5])
+		name := m[5]
 		if name == "." || name == ".." || name == "" {
 			continue
 		}
-		// Drop a trailing symlink target only when the name clearly shows " -> ".
-		if idx := strings.Index(name, " -> "); idx > 0 {
-			name = name[:idx]
-		}
-		if strings.HasPrefix(name, ".") {
-			continue
+		// Drop a trailing symlink target only for symlink entries; regular files
+		// may legitimately contain " -> " in their name.
+		if strings.HasPrefix(m[1], "l") {
+			if idx := strings.Index(name, " -> "); idx > 0 {
+				name = name[:idx]
+			}
 		}
 		size, _ := strconv.ParseInt(m[2], 10, 64)
 		entries = append(entries, model.FileEntry{
@@ -563,7 +601,8 @@ func (d *Driver) Pull(ctx context.Context, serial, remote string, w interface{ W
 	if err != nil {
 		return err
 	}
-	if d.ADB == "" {
+	adb := d.ADBPath()
+	if adb == "" {
 		return errors.New("adb is not installed or not on PATH")
 	}
 	// Verify the remote file exists first; `adb exec-out cat` exits 0 and
@@ -575,7 +614,11 @@ func (d *Driver) Pull(ctx context.Context, serial, remote string, w interface{ W
 		}
 		return fmt.Errorf("adb pull: %s", msg)
 	}
-	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "exec-out", "cat", cleaned)
+	// Quote the remote path: adb exec-out forwards the command to the device
+	// shell, so unquoted spaces or shell metacharacters would break or inject.
+	cmd := exec.CommandContext(ctx, adb, "-s", serial, "exec-out", "cat "+shellQuote(cleaned))
+	cmd.WaitDelay = 3 * time.Second
+	winproc.Configure(cmd, true)
 	cmd.Stdout = w
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -594,11 +637,16 @@ func (d *Driver) Push(ctx context.Context, serial string, data io.Reader, dir, n
 	if err != nil {
 		return "", 0, err
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\r\n") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\r\n") || len([]byte(name)) > 255 {
 		return "", 0, errors.New("invalid file name")
 	}
-	if d.ADB == "" {
+	for _, r := range name {
+		if r < 0x20 {
+			return "", 0, errors.New("invalid file name")
+		}
+	}
+	adb := d.ADBPath()
+	if adb == "" {
 		return "", 0, errors.New("adb is not installed or not on PATH")
 	}
 	tmp, err := os.CreateTemp("", "phoneglide-push-*")
@@ -607,20 +655,18 @@ func (d *Driver) Push(ctx context.Context, serial string, data io.Reader, dir, n
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	written, copyErr := io.Copy(tmp, data)
+	written, copyErr := io.Copy(tmp, &contextReader{ctx: ctx, r: data})
 	if copyErr != nil {
 		_ = tmp.Close()
 		return "", 0, fmt.Errorf("cannot stage upload: %w", copyErr)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", 0, fmt.Errorf("cannot stage upload: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return "", 0, fmt.Errorf("cannot stage upload: %w", err)
 	}
 	remote := path.Join(cleanedDir, name)
-	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "push", tmpName, remote)
+	cmd := exec.CommandContext(ctx, adb, "-s", serial, "push", tmpName, remote)
+	cmd.WaitDelay = 3 * time.Second
+	winproc.Configure(cmd, true)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -632,12 +678,16 @@ func (d *Driver) Push(ctx context.Context, serial string, data io.Reader, dir, n
 }
 
 func (d *Driver) Screenshot(ctx context.Context, serial string) ([]byte, error) {
-	if d.ADB == "" {
+	adb := d.ADBPath()
+	if adb == "" {
 		return nil, errors.New("adb is not installed or not on PATH")
 	}
-	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "exec-out", "screencap", "-p")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd := exec.CommandContext(ctx, adb, "-s", serial, "exec-out", "screencap", "-p")
+	cmd.WaitDelay = 3 * time.Second
+	winproc.Configure(cmd, true)
+	var stdout cappedBuffer
+	stderr := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
@@ -645,7 +695,45 @@ func (d *Driver) Screenshot(ctx context.Context, serial string) ([]byte, error) 
 		}
 		return nil, fmt.Errorf("screencap: %s", msg)
 	}
+	if stdout.truncated {
+		return nil, errors.New("screenshot exceeds 64 MiB limit")
+	}
 	return stdout.Bytes(), nil
+}
+
+type cappedBuffer struct {
+	bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.max == 0 {
+		b.max = 64 << 20
+	}
+	orig := len(p)
+	if b.Len()+len(p) > b.max {
+		left := b.max - b.Len()
+		if left > 0 {
+			_, _ = b.Buffer.Write(p[:left])
+		}
+		b.truncated = true
+		return orig, nil
+	}
+	_, _ = b.Buffer.Write(p)
+	return orig, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 var ipv4Re = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)

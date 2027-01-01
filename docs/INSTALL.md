@@ -1,4 +1,4 @@
-# PhoneGlide 1.1.2 — Install & Connection Guide
+# PhoneGlide 1.2.0 — Install & Connection Guide
 
 PhoneGlide is a local-first desktop companion for Android and iPhone. The
 desktop app starts its own local daemon on `127.0.0.1:17665`; nothing leaves
@@ -10,9 +10,9 @@ Pick the package for your computer from the GitHub Releases page:
 
 | Platform | Recommended download | Portable alternative |
 | --- | --- | --- |
-| Linux (Debian/Ubuntu/Fedora/Arch, x86_64) | `PhoneGlide-1.1.2-linux-amd64.deb` | `PhoneGlide-1.1.2-linux-amd64.tar.gz` |
-| Windows 10/11 (x64) | `PhoneGlide-1.1.2-windows-amd64-setup.exe` | `PhoneGlide-1.1.2-windows-amd64.zip` |
-| macOS 11+ (Apple Silicon + Intel) | `PhoneGlide-1.1.2-macos-universal.dmg` | `PhoneGlide-1.1.2-macos-universal.zip` |
+| Linux (Debian/Ubuntu/Fedora/Arch, x86_64) | `PhoneGlide-1.2.0-linux-amd64.deb` | `PhoneGlide-1.2.0-linux-amd64.tar.gz` |
+| Windows 10/11 (x64) | `PhoneGlide-1.2.0-windows-amd64-setup.exe` | `PhoneGlide-1.2.0-windows-amd64.zip` |
+| macOS 11+ (Apple Silicon + Intel) | `PhoneGlide-1.2.0-macos-universal.dmg` | `PhoneGlide-1.2.0-macos-universal.zip` |
 
 Each release also includes `SHA256SUMS.txt` so you can verify downloads:
 
@@ -22,7 +22,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 # macOS
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # Windows PowerShell
-Get-FileHash .\PhoneGlide-1.1.2-windows-amd64-setup.exe -Algorithm SHA256
+Get-FileHash .\PhoneGlide-1.2.0-windows-amd64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -37,8 +37,8 @@ targets Ubuntu 24.04+ / Debian 13+ (the first releases with WebKitGTK 4.1).
 **Debian / Ubuntu (recommended):**
 
 ```sh
-sudo apt install ./PhoneGlide-1.1.2-linux-amd64.deb
-# or: sudo dpkg -i PhoneGlide-1.1.2-linux-amd64.deb && sudo apt -f install
+sudo apt install ./PhoneGlide-1.2.0-linux-amd64.deb
+# or: sudo dpkg -i PhoneGlide-1.2.0-linux-amd64.deb && sudo apt -f install
 ```
 
 This installs `/usr/bin/phoneglide`, `/usr/bin/phoneglide-desktop`, the
@@ -47,8 +47,8 @@ This installs `/usr/bin/phoneglide`, `/usr/bin/phoneglide-desktop`, the
 **Portable tarball (any distro with WebKitGTK 4.1):**
 
 ```sh
-tar -xzf PhoneGlide-1.1.2-linux-amd64.tar.gz
-cd PhoneGlide-1.1.2-linux-amd64
+tar -xzf PhoneGlide-1.2.0-linux-amd64.tar.gz
+cd PhoneGlide-1.2.0-linux-amd64
 ./install.sh
 ```
 
@@ -70,23 +70,87 @@ If your distro only ships WebKitGTK 4.0, use the browser UI instead:
 
 ### Windows
 
-1. Run `PhoneGlide-1.1.2-windows-amd64-setup.exe`.
+1. Run `PhoneGlide-1.2.0-windows-amd64-setup.exe`.
 2. The installer is per-user (`%LOCALAPPDATA%\Programs\PhoneGlide`), needs no
-   administrator rights, and creates Start Menu and Desktop shortcuts.
+   administrator rights, and creates Start Menu and Desktop shortcuts. The
+   install folder includes `PhoneGlide Desktop.exe`, `phoneglide.exe`,
+   `README.txt`, `LICENSE.txt` (MIT), and `Uninstall.exe`.
 3. If SmartScreen shows a warning for a new unsigned release, choose
    **More info → Run anyway**.
-4. Launch **PhoneGlide** from the Start Menu.
+4. Launch **PhoneGlide** from the Start Menu. On first launch the app prompts
+   to install missing helper tools (`adb`, `scrcpy` 5.x, `pymobiledevice3`);
+   choose **Install automatically** and PhoneGlide downloads official builds
+   into `%APPDATA%\phoneglide\tools` with no administrator rights required.
+5. The installed CLI full path is
+   `%LOCALAPPDATA%\Programs\PhoneGlide\phoneglide.exe`:
 
-**Portable zip:** extract `PhoneGlide-1.1.2-windows-amd64.zip` and run
-`PhoneGlide Desktop.exe`. Keep `phoneglide.exe` in the same folder; the app starts it
-as the local daemon.
+   ```powershell
+   & "$env:LOCALAPPDATA\Programs\PhoneGlide\phoneglide.exe" version
+   & "$env:LOCALAPPDATA\Programs\PhoneGlide\phoneglide.exe" doctor
+   & "$env:LOCALAPPDATA\Programs\PhoneGlide\phoneglide.exe" devices
+   ```
 
-Windows 10/11 includes Microsoft Edge WebView2; if the app reports it missing,
-install the WebView2 Runtime from Microsoft.
+   Setup registers per-user **App Paths** for `phoneglide.exe` and
+   `PhoneGlide Desktop.exe` (no PATH changes). To run just `phoneglide` from
+   any terminal, add `%LOCALAPPDATA%\Programs\PhoneGlide` to your user PATH.
+
+**Portable zip:** extract `PhoneGlide-1.2.0-windows-amd64.zip` and run
+`PhoneGlide Desktop.exe`. Keep `phoneglide.exe`, `README.txt`, and
+`LICENSE.txt` in the same folder; the app starts `phoneglide.exe` as the local
+daemon. The portable zip does not register shortcuts, App Paths, or an
+uninstaller.
+
+**WebView2:** Windows 10/11 usually includes Microsoft Edge WebView2. Setup
+checks for the runtime and, if it is missing, offers to download and run
+Microsoft's WebView2 Evergreen Bootstrapper (or uses a local
+`MicrosoftEdgeWebView2Setup.exe` placed next to the PhoneGlide setup `.exe`).
+If automatic installation fails or is skipped, setup shows the official
+download URL and continues; PhoneGlide will not start until WebView2 is
+installed from <https://developer.microsoft.com/microsoft-edge/webview2/>.
+Silent setup attempts the bootstrapper automatically and returns exit code `2`
+if WebView2 is still missing.
+
+**Data and config paths:** `%APPDATA%\phoneglide` stores the API token,
+`settings.json`, `remembered_devices.json`, `adb_endpoints.json`,
+`android_app_labels.json`, and downloaded helpers in
+`%APPDATA%\phoneglide\tools` (`adb`, `scrcpy`, `uv`, `pymobiledevice3`). Set
+`PHONEGLIDE_CONFIG_DIR` to override the config directory. The daemon listens
+only on `127.0.0.1:17665`.
+
+**Upgrade:** run the new setup `.exe` over the existing install (do not
+uninstall first). Setup asks the running daemon to stop gracefully with
+`POST /api/shutdown` using `%APPDATA%\phoneglide\token`, closes PhoneGlide
+Desktop, and falls back to `taskkill` for any remaining
+`PhoneGlide Desktop.exe` / `phoneglide.exe` processes before replacing files.
+Your settings, remembered devices, and downloaded tools in
+`%APPDATA%\phoneglide` are kept.
+
+**Uninstall:** use **Settings → Apps → PhoneGlide → Uninstall**, or run
+`%LOCALAPPDATA%\Programs\PhoneGlide\Uninstall.exe`. The uninstaller stops
+running PhoneGlide processes first, removes installed files, shortcuts, App
+Paths keys, and the uninstall registry entry, and retries locked deletions
+before reporting leftovers. During interactive uninstall a **Remove PhoneGlide
+data?** page includes an unchecked checkbox to also remove
+`%APPDATA%\phoneglide` (settings, remembered devices, token, and `tools\`).
+Data is kept by default.
+
+Silent uninstall flags (`Uninstall.exe`):
+
+| Command | Behavior |
+| --- | --- |
+| `Uninstall.exe /S` | Silent uninstall; keeps `%APPDATA%\phoneglide` (also the registered `QuietUninstallString`) |
+| `Uninstall.exe /S /DELETEUSERDATA` | Silent uninstall and also removes `%APPDATA%\phoneglide` including downloaded tools |
+| `Uninstall.exe /DELETEUSERDATA` | Interactive uninstall with the data-removal checkbox pre-checked |
+| `Uninstall.exe /KEEPUSERDATA` | Interactive uninstall with the data-removal checkbox unchecked (overrides `/DELETEUSERDATA`) |
+
+If a file is still locked after retries, close PhoneGlide and re-run the
+uninstaller, or remove `%LOCALAPPDATA%\Programs\PhoneGlide` and (only if you
+want to delete your data) `%APPDATA%\phoneglide` manually. The uninstaller sets
+exit code `1` when removals still fail.
 
 ### macOS
 
-1. Open `PhoneGlide-1.1.2-macos-universal.dmg`.
+1. Open `PhoneGlide-1.2.0-macos-universal.dmg`.
 2. Drag **PhoneGlide** into **Applications**.
 3. First launch: this build is ad-hoc signed, not notarized with an Apple
    Developer ID. On macOS 15+, if Gatekeeper blocks the first open, go to
@@ -103,8 +167,15 @@ install the WebView2 Runtime from Microsoft.
 
 ## 3. Install the phone-side host tools
 
-PhoneGlide is the desktop app; it uses well-known open-source phone tools on
-your `PATH`. Install the ones for the phones you use.
+PhoneGlide is the desktop app; it uses well-known open-source phone tools.
+On first launch, if `adb`, `scrcpy` 5.x, or `pymobiledevice3` are missing,
+PhoneGlide displays a prompt with an **Install automatically** button. It
+downloads official builds over HTTPS and installs them into your per-user
+PhoneGlide config folder (`%APPDATA%\phoneglide\tools` on Windows,
+`~/.config/phoneglide/tools` on Linux, `~/Library/Application Support/phoneglide/tools`
+on macOS) with no administrator rights required.
+
+You can also install tools manually:
 
 | Tool | Used for | Linux | Windows | macOS |
 | --- | --- | --- | --- | --- |
@@ -119,7 +190,7 @@ Verify inside PhoneGlide: **System status** in the sidebar shows which tools
 were found. From a terminal you can also run `phoneglide doctor`.
 
 > Android mirroring needs **scrcpy 5.x** (for `--new-display`, `--flex-display`,
-> and `--start-app`). App windows and desktop mode need Android 10+; audio
+> `--render-fit`, and `--start-app`). App windows and desktop mode need Android 10+; audio
 > forwarding needs Android 11+.
 
 ---
@@ -168,11 +239,15 @@ phone's hotspot first, then use **Switch to Wi-Fi** while still plugged in (or
    `adb pair`, discovers the matching wireless-debugging connect port via
    mDNS, and connects automatically.
 5. The phone appears with a **Wi-Fi** badge and can be mirrored, used for app
-   windows, files, and more.
+   windows, files, and more. Paired phones are saved under **Remembered** and
+   stay there across refreshes/restarts until you click **Forget** (or
+   **Disconnect** an online wireless device).
 
-If mDNS is blocked on your network, use **Add device → Direct connect** with
-the IP and connect port shown under **Wireless debugging** (for example
-`192.168.1.8:43965`).
+If mDNS is blocked on your network, PhoneGlide tries a direct multicast DNS
+query automatically. You can also use **Add device → Direct connect** with the
+IP and connect port shown under **Wireless debugging** (for example
+`192.168.1.8:43965`); a phone paired before the connect port was found stays in
+**Remembered** so it can be connected later.
 
 ### Option D — Phone hotspot / tethering / Bluetooth
 
@@ -329,10 +404,14 @@ settings or unpair the phone.
 ## 8. Verify your install
 
 ```sh
-phoneglide version     # should print 1.1.2
+phoneglide version     # should print 1.2.0
 phoneglide doctor      # checks adb, scrcpy, pymobiledevice3, usbmuxd, etc.
 phoneglide devices     # lists connected Android and iPhone devices
 ```
+
+On Windows the installed CLI full path is
+`%LOCALAPPDATA%\Programs\PhoneGlide\phoneglide.exe` unless you added the
+install folder to PATH.
 
 Then open PhoneGlide, confirm **System status** is healthy, and connect a phone
 using the steps above.

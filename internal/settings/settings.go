@@ -2,13 +2,15 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"log"
 	"strings"
 	"sync"
+
+	"github.com/alikhan37544/phoneglide/internal/fileutil"
 )
 
 // Features controls which capabilities PhoneGlide advertises and starts.
@@ -65,6 +67,10 @@ func ValidMirrorQuality(value string) bool {
 
 func DefaultMirrorQuality() string { return "auto" }
 
+func defaultSettings() Settings {
+	return Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder(), MirrorQuality: DefaultMirrorQuality()}
+}
+
 var featureNames = map[string]func(*Features) *bool{
 	"mirror":          func(f *Features) *bool { return &f.Mirror },
 	"control":         func(f *Features) *bool { return &f.Control },
@@ -93,57 +99,110 @@ type Store struct {
 	path string
 	mu   sync.Mutex
 	cur  Settings
+
+	loadErr error
+	blocked bool
 }
 
 func NewStore(path string) *Store {
-	s := &Store{path: path, cur: Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder(), MirrorQuality: DefaultMirrorQuality()}}
+	s := &Store{path: path, cur: defaultSettings()}
 	s.load()
 	return s
 }
 
+// LoadError returns the error encountered while loading the settings file, if
+// any. A successful quarantine still reports an error here even though fresh
+// settings may subsequently be saved.
+func (s *Store) LoadError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
+
+// Err is an alias for LoadError.
+func (s *Store) Err() error { return s.LoadError() }
+
 func (s *Store) load() {
-	data, err := os.ReadFile(s.path)
+	defaults := defaultSettings()
+	s.cur = defaults
+	data, found, err := fileutil.ReadFile(s.path)
 	if err != nil {
+		loadErr := fmt.Errorf("read settings %s: %w", s.path, err)
+		log.Printf("phoneglide: %v", loadErr)
+		s.loadErr = loadErr
+		// Unreadable file: do not treat as empty and do not overwrite it.
+		s.blocked = true
 		return
 	}
-	loaded := Settings{Features: DefaultFeatures(), IOSDecoder: DefaultIOSDecoder(), MirrorQuality: DefaultMirrorQuality()}
-	if err := json.Unmarshal(data, &loaded); err != nil {
+	if !found {
 		return
 	}
-	// Preserve defaults for fields missing from a hand-edited file: unmarshal
-	// into the defaults first, then merge only keys that were present.
-	var raw struct {
-		Features      map[string]json.RawMessage `json:"features"`
-		IOSDecoder    *string                    `json:"ios_decoder"`
-		MirrorQuality *string                    `json:"mirror_quality"`
+	loaded, parseErr := decodeSettings(data)
+	if parseErr != nil {
+		loadErr := fileutil.NewCorruptError(s.path, fmt.Errorf("decode settings: %w", parseErr))
+		log.Printf("phoneglide: %v", loadErr)
+		s.loadErr = loadErr
+		if !fileutil.Recovered(loadErr) {
+			s.blocked = true
+		}
+		// Keep defaults; the corrupt original is preserved (quarantined) or
+		// left untouched and updates are refused.
+		return
 	}
-	if err := json.Unmarshal(data, &raw); err == nil {
-		features := DefaultFeatures()
-		if raw.Features != nil {
-			for name, value := range raw.Features {
+	s.cur = loaded
+}
+
+// decodeSettings parses a settings object leniently: syntax errors (including
+// truncated files) are returned as errors, while individual fields with
+// unexpected types are ignored so good fields are preserved and missing or
+// bad fields keep their defaults.
+func decodeSettings(data []byte) (Settings, error) {
+	out := defaultSettings()
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return out, errors.New("empty settings file")
+	}
+	if trimmed[0] != '{' {
+		return out, errors.New("expected JSON object")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return out, err
+	}
+	if featRaw, ok := raw["features"]; ok {
+		var featMap map[string]json.RawMessage
+		if err := json.Unmarshal(featRaw, &featMap); err == nil {
+			for name, value := range featMap {
 				fn, ok := featureNames[strings.ToLower(name)]
 				if !ok {
 					continue
 				}
 				var b bool
 				if err := json.Unmarshal(value, &b); err == nil {
-					*fn(&features) = b
+					*fn(&out.Features) = b
 				}
 			}
 		}
-		loaded.Features = features
-		if raw.IOSDecoder != nil && ValidIOSDecoder(strings.ToLower(strings.TrimSpace(*raw.IOSDecoder))) {
-			loaded.IOSDecoder = strings.ToLower(strings.TrimSpace(*raw.IOSDecoder))
-		} else {
-			loaded.IOSDecoder = DefaultIOSDecoder()
-		}
-		if raw.MirrorQuality != nil && ValidMirrorQuality(strings.ToLower(strings.TrimSpace(*raw.MirrorQuality))) {
-			loaded.MirrorQuality = strings.ToLower(strings.TrimSpace(*raw.MirrorQuality))
-		} else {
-			loaded.MirrorQuality = DefaultMirrorQuality()
+	}
+	if rawVal, ok := raw["ios_decoder"]; ok {
+		var value string
+		if err := json.Unmarshal(rawVal, &value); err == nil {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if ValidIOSDecoder(value) {
+				out.IOSDecoder = value
+			}
 		}
 	}
-	s.cur = loaded
+	if rawVal, ok := raw["mirror_quality"]; ok {
+		var value string
+		if err := json.Unmarshal(rawVal, &value); err == nil {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if ValidMirrorQuality(value) {
+				out.MirrorQuality = value
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) Get() Settings {
@@ -168,6 +227,12 @@ func (s *Store) UpdateOptions(updates map[string]bool, iosDecoder *string) (Sett
 func (s *Store) UpdateAll(updates map[string]bool, iosDecoder, mirrorQuality *string) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.blocked {
+		if s.loadErr != nil {
+			return s.cur, fmt.Errorf("settings unavailable: %w", s.loadErr)
+		}
+		return s.cur, errors.New("settings file is unreadable; refusing to overwrite")
+	}
 	next := s.cur
 	for name, value := range updates {
 		fn, ok := featureNames[strings.ToLower(strings.TrimSpace(name))]
@@ -202,33 +267,20 @@ func (s *Store) saveLocked(value Settings) error {
 	if err != nil {
 		return errors.New("cannot encode settings")
 	}
-	dir := filepath.Dir(s.path)
-	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return errors.New("cannot write settings")
+	data = append(data, '\n')
+	if existing, found, err := fileutil.ReadFile(s.path); err != nil {
+		return fmt.Errorf("cannot overwrite unreadable settings %s: %w", s.path, err)
+	} else if found {
+		if _, perr := decodeSettings(existing); perr != nil {
+			cerr := fileutil.NewCorruptError(s.path, fmt.Errorf("decode settings: %w", perr))
+			log.Printf("phoneglide: %v", cerr)
+			if !fileutil.Recovered(cerr) {
+				return cerr
+			}
+		}
 	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return errors.New("cannot secure settings")
+	if err := fileutil.WriteAtomic(s.path, data, 0o600); err != nil {
+		return fmt.Errorf("cannot save settings: %w", err)
 	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		cleanup()
-		return errors.New("cannot write settings")
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return errors.New("cannot write settings")
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return errors.New("cannot write settings")
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		_ = os.Remove(tmpName)
-		return errors.New("cannot save settings")
-	}
-	_ = os.Chmod(s.path, 0o600)
 	return nil
 }

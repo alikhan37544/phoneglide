@@ -9,6 +9,7 @@ DAEMON_BIN="${3:?daemon binary required}"
 ICON="${4:?icon required}"
 OUTDIR="${5:-dist}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -21,6 +22,9 @@ install -m 644 "$ICON" "$DIR/phoneglide.png"
 install -m 755 "$SCRIPT_DIR/install.sh" "$DIR/install.sh"
 install -m 644 "$SCRIPT_DIR/phoneglide.desktop" "$DIR/phoneglide.desktop"
 install -m 644 "$SCRIPT_DIR/README.txt" "$DIR/README.txt"
+if [ -f "$REPO_ROOT/LICENSE" ]; then
+  install -m 644 "$REPO_ROOT/LICENSE" "$DIR/LICENSE"
+fi
 mkdir -p "$OUTDIR"
 tar -C "$STAGE" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
 echo "built $OUTDIR/$NAME.tar.gz"

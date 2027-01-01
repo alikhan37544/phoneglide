@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "PhoneGlide desktop windows, including the local daemon web UI loaded from loopback.",
+  "description": "Loopback PhoneGlide daemon web UI loaded in native windows. Only safe UI-opening commands are granted remotely; daemon_info, quit_app, and retry_setup stay local-only.",
   "windows": ["*"],
   "remote": {
     "urls": [
@@ -10,6 +10,7 @@
     ]
   },
   "permissions": [
-    "allow-open-viewer"
+    "allow-open-viewer",
+    "allow-open-panel"
   ]
 }

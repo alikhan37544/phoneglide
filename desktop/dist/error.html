@@ -19,7 +19,7 @@
       font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
     main {
-      width: min(640px, 100%);
+      width: min(720px, 100%);
       background: rgba(16, 24, 39, 0.92);
       border: 1px solid rgba(148, 163, 184, 0.25);
       border-radius: 18px;
@@ -37,7 +37,9 @@
       color: #fed7aa;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
-      font-size: 13.5px;
+      font-size: 13px;
+      max-height: 42vh;
+      overflow: auto;
     }
     h2 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: #7dd3fc; }
     ol { margin: 0 0 18px; padding-left: 20px; }
@@ -49,7 +51,7 @@
       font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       color: #e2e8f0;
     }
-    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     button {
       appearance: none;
       border: 1px solid rgba(148, 163, 184, 0.35);
@@ -62,36 +64,71 @@
       cursor: pointer;
     }
     button:hover { background: #115e59; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    button.secondary { background: #1f2937; color: #e5e7eb; }
+    button.secondary:hover { background: #374151; }
+    .status { color: #9fb0c3; font-size: 13px; }
     footer { margin-top: 18px; color: #7b8ca0; font-size: 12.5px; }
   </style>
 </head>
 <body>
   <main>
     <h1>PhoneGlide couldn’t connect to its local daemon</h1>
-    <p class="lead">The desktop shell needs the PhoneGlide daemon and its per-user API token.</p>
+    <p class="lead">The desktop shell needs a compatible PhoneGlide daemon and its per-user API token.</p>
     <div class="detail" id="detail">Unknown startup error.</div>
     <h2>How to fix it</h2>
     <ol>
       <li>Install the <code>phoneglide</code> daemon and run <code>phoneglide serve</code> once. This creates the API token in your user config folder.</li>
       <li>Or set <code>PHONEGLIDE_TOKEN</code> to match the token used by your running daemon.</li>
       <li>Or set <code>PHONEGLIDE_BIN</code> to the full path of the <code>phoneglide</code> daemon binary, or set <code>PHONEGLIDE_URL</code> to an already-running daemon.</li>
-      <li>Quit PhoneGlide and open it again after fixing the setup.</li>
+      <li>If another program is using port 17665, stop it or point <code>PHONEGLIDE_URL</code> at a compatible PhoneGlide daemon. Check the daemon log path shown above for recent output.</li>
+      <li>After fixing the setup, click <strong>Retry</strong>; if it still fails, quit PhoneGlide and open it again.</li>
     </ol>
     <div class="actions">
-      <button type="button" id="quit">Quit PhoneGlide</button>
+      <button type="button" id="retry">Retry</button>
+      <button type="button" id="quit" class="secondary">Quit PhoneGlide</button>
+      <span class="status" id="status" aria-live="polite"></span>
     </div>
     <footer>PhoneGlide only connects to the daemon on loopback (127.0.0.1 / localhost).</footer>
   </main>
   <script>
     (function () {
       var detail = document.getElementById('detail');
-      if (typeof window.__PHONEGLIDE_ERROR__ === 'string' && window.__PHONEGLIDE_ERROR__.trim()) {
-        detail.textContent = window.__PHONEGLIDE_ERROR__;
-      }
+      var status = document.getElementById('status');
+      var retry = document.getElementById('retry');
       var quit = document.getElementById('quit');
+
+      function setError(message) {
+        var text = typeof message === 'string' ? message : (message && message.message) || String(message || '');
+        if (text.trim()) {
+          detail.textContent = text;
+        }
+      }
+
+      window.__PHONEGLIDE_SET_ERROR__ = setError;
+      if (typeof window.__PHONEGLIDE_ERROR__ === 'string' && window.__PHONEGLIDE_ERROR__.trim()) {
+        setError(window.__PHONEGLIDE_ERROR__);
+      }
+
+      retry.addEventListener('click', function () {
+        if (!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke)) {
+          window.location.reload();
+          return;
+        }
+        retry.disabled = true;
+        status.textContent = 'Retrying…';
+        window.__TAURI__.core.invoke('retry_setup').then(function () {
+          status.textContent = '';
+        }).catch(function (err) {
+          retry.disabled = false;
+          status.textContent = '';
+          setError(err);
+        });
+      });
+
       quit.addEventListener('click', function () {
         try {
-          if (window.__TAURI__ && window.__TAURI__.core) {
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
             window.__TAURI__.core.invoke('quit_app').catch(function () { window.close(); });
             return;
           }

@@ -85,13 +85,58 @@ Returns everything the UI needs to render:
     "mdns": [ { "name": "adb-...", "type": "_adb-tls-connect._tcp", "address": "192.168.1.8:43965" } ],
     "mdns_error": ""
   },
-  "saved_endpoints": ["192.168.1.8:43965"]
+  "saved_endpoints": ["192.168.1.8:43965"],
+  "remembered_devices": [
+    {
+      "driver": "android",
+      "id": "android:192.168.1.8",
+      "name": "Pixel",
+      "host": "192.168.1.8",
+      "address": "192.168.1.8:43965",
+      "last_seen": "2026-12-31T14:30:00Z"
+    }
+  ],
+  "dependencies": {
+    "managed_dir": "/home/user/.config/phoneglide/tools",
+    "installing": true,
+    "ready": false,
+    "items": [
+      { "id": "scrcpy", "name": "scrcpy 5.x", "installed": false, "state": "downloading", "progress": 42, "message": "Downloading scrcpy · 4.8 MB / 11.6 MB", "required": true },
+      { "id": "adb", "name": "ADB", "installed": false, "state": "missing", "required": true },
+      { "id": "pymobiledevice3", "name": "pymobiledevice3", "installed": false, "state": "missing", "required": true }
+    ]
+  }
 }
 ```
 
 `saved_endpoints` lists remembered Android wireless addresses; they are retried
 on startup, on refresh, and in the background, and stale wireless-debugging
-ports are refreshed via mDNS on the same host.
+ports are refreshed via mDNS on the same host. `remembered_devices` includes
+both Android wireless and iPhone Wi-Fi records (no pairing secrets are stored),
+remains visible while offline, and is only removed by an explicit forget action
+or a wireless disconnect.
+
+### `GET /api/dependencies`
+
+Returns the dependency installer status (same shape as `dependencies` in
+`/api/state`). Missing required tools (`scrcpy` 5.x, `adb`, `pymobiledevice3`)
+are reported as `state: "missing"` and the desktop/web UI prompts the user
+before installing them.
+
+### `POST /api/dependencies/install`
+
+Starts a background install pass for missing dependencies into the per-user
+managed tools directory (`<config>/phoneglide/tools` or
+`PHONEGLIDE_TOOLS_DIR`). Returns `{"ok":true,"started":true,"dependencies":...}`;
+`started` is `false` if an install pass is already running. Downloads official
+releases over HTTPS and verifies scrcpy/uv SHA-256 checksums when available.
+
+### `DELETE /api/remembered`
+
+Body `{"id":"android:192.168.1.8"}` or `{"address":"192.168.1.8:43965"}`
+(query parameters `id`/`address` are also accepted). Removes the remembered
+device and any saved Android wireless endpoint. A matching online Android
+wireless device is disconnected first. Returns `{"ok":true}`.
 
 ### `GET /api/health`
 
@@ -239,7 +284,7 @@ Body `{"device_id":"android:192.168.1.8:43965"}`. Disconnects wireless ADB or st
 
 Body `{"host":"192.168.1.8","port":"37123","code":"123456"}`.
 
-Calls `adb pair host:port code`. On success, waits briefly for the matching `_adb-tls-connect._tcp` mDNS service and connects to it. Returns `{"ok":true,"message":"...","paired":"...","connected":"..."}`.
+Calls `adb pair host:port code`. On success, waits briefly for the matching `_adb-tls-connect._tcp` mDNS service (falling back to a direct multicast DNS query when `adb mdns services` yields no connect service) and connects to it. The paired phone is persisted immediately; if the connect service is not found yet it stays under Remembered and reconnects when its port is advertised. Returns `{"ok":true,"message":"...","paired":"...","connected":"..."}`.
 
 ## Sessions
 
@@ -275,7 +320,7 @@ Body:
 Rules:
 
 - `mirror`: Android `scrcpy` mirror of the main display; iOS uses `ios-mirror` automatically when driver is ios.
-- `app`: Android only; launches the package on a new flex virtual display inside its own scrcpy window. Requires `multi_window`.
+- `app`: Android only; launches the package on a new virtual display inside its own scrcpy window. Rotatable apps use a flex display so they reflow to any window size/shape; orientation-locked apps use a fixed display and scale upright. Requires `multi_window`.
 - `desktop`: Android only; opens a new flex virtual display window.
 - `ios-native` (default): iOS 27+; starts `pymobiledevice3 developer core-device display serve-vnc` (server-side libav/VideoToolbox HEVC decode) and returns a session with relative `url` `/ios-viewer.html?session=<id>`. PhoneGlide's viewer connects to `GET /api/ios-viewer/{id}/ws` (WebSocket; JPEG frames + pointer/key events) and polls `GET /api/devices/{id}/orientation` for automatic rotation. Works in browsers without HEVC WebCodecs.
 - `ios-mirror`: iOS 27+; starts `pymobiledevice3 developer core-device display serve-web` on a free local port. Returns a session with `url` (e.g. `http://127.0.0.1:18080/`). Requires browser HEVC WebCodecs support.

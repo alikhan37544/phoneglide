@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -17,13 +19,14 @@ import (
 	"github.com/alikhan37544/phoneglide/internal/android"
 	"github.com/alikhan37544/phoneglide/internal/config"
 	"github.com/alikhan37544/phoneglide/internal/connect"
+	"github.com/alikhan37544/phoneglide/internal/deps"
 	"github.com/alikhan37544/phoneglide/internal/ios"
 	"github.com/alikhan37544/phoneglide/internal/model"
 	"github.com/alikhan37544/phoneglide/internal/settings"
 	"github.com/alikhan37544/phoneglide/internal/tools"
 )
 
-const Version = "1.1.2"
+const Version = "1.2.0"
 
 type Core struct {
 	cfg         *config.Config
@@ -32,21 +35,29 @@ type Core struct {
 	runner      android.Runner
 	androidConn connect.Android
 	saved       connect.SavedEndpoints
+	remembered  connect.SavedDevices
 	bluetooth   connect.Bluetooth
 	settings    *settings.Store
+	deps        *deps.Manager
 
-	mu           sync.Mutex
-	devices      []model.Device
-	lastDiscover time.Time
-	mdnsError    string
-	toolsCache   model.Tools
-	toolsAt      time.Time
-	sessions     map[string]*sessionEntry
-	launching    map[string]bool
-	closed       bool
+	mu              sync.Mutex
+	devices         []model.Device
+	androidDevices  []model.Device
+	iosDevices      []model.Device
+	lastDiscover    time.Time
+	mdnsError       string
+	toolsCache      model.Tools
+	toolsAt         time.Time
+	toolsDepsGen    uint64
+	driversToolsGen uint64
+	sessions        map[string]*sessionEntry
+	launching       map[string]bool
+	closed          bool
+	discoverMu      sync.Mutex
 
-	reconnectMu sync.Mutex
-	savedMu     sync.Mutex
+	reconnectMu  sync.Mutex
+	savedMu      sync.Mutex
+	rememberedMu sync.Mutex
 }
 
 func New(cfg *config.Config) *Core {
@@ -58,8 +69,9 @@ func New(cfg *config.Config) *Core {
 		android:     android.New(adb, scrcpy),
 		ios:         ios.New(tools.IDeviceID(), tools.IDeviceInfo(), tools.PyMobile(), tools.UxPlay()),
 		runner:      android.ExecRunner{},
-		androidConn: connect.Android{ADB: adb, Runner: runner},
+		androidConn: connect.Android{ADB: adb, Runner: runner, NativeMDNS: connect.QueryMDNS},
 		saved:       connect.SavedEndpoints{Path: cfg.Endpoints},
+		remembered:  connect.SavedDevices{Path: cfg.Remembered},
 		bluetooth: connect.Bluetooth{
 			Bluetoothctl: tools.BluetoothCtl(),
 			NMCLI:        tools.Nmcli(),
@@ -69,7 +81,76 @@ func New(cfg *config.Config) *Core {
 		sessions:  map[string]*sessionEntry{},
 		launching: map[string]bool{},
 	}
+	managedToolsDir := ""
+	if cfg.Dir != "" {
+		managedToolsDir = filepath.Join(cfg.Dir, "tools")
+	}
+	if override := strings.TrimSpace(os.Getenv("PHONEGLIDE_TOOLS_DIR")); override != "" {
+		managedToolsDir = override
+	} else if managedToolsDir == "" {
+		managedToolsDir = tools.ManagedDir()
+	}
+	c.deps = deps.NewManager(managedToolsDir)
+	_ = deps.ApplyCompatibilityPatches(managedToolsDir)
 	return c
+}
+
+func (c *Core) androidConnect() connect.Android {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.androidConn
+}
+
+// syncToolPaths refreshes the drivers' resolved tool paths after the
+// dependency installer completes (for example when adb/scrcpy/pymobiledevice3
+// are installed while the daemon is already running).
+func (c *Core) syncToolPaths() {
+	c.mu.Lock()
+	gen := uint64(0)
+	if c.deps != nil {
+		gen = c.deps.Generation()
+	}
+	if c.driversToolsGen == gen {
+		c.mu.Unlock()
+		return
+	}
+	adb := tools.ADB()
+	scrcpy := tools.Scrcpy()
+	c.android.UpdateTools(adb, scrcpy)
+	c.ios.UpdateTools(tools.IDeviceID(), tools.IDeviceInfo(), tools.PyMobile(), tools.UxPlay())
+	c.androidConn.ADB = adb
+	c.driversToolsGen = gen
+	c.mu.Unlock()
+}
+
+func (c *Core) dependencyManager() *deps.Manager {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.deps == nil {
+		dir := ""
+		if c.cfg != nil && c.cfg.Dir != "" {
+			dir = filepath.Join(c.cfg.Dir, "tools")
+		}
+		c.deps = deps.NewManager(dir)
+	}
+	return c.deps
+}
+
+// AutoInstallDependencies starts background provisioning of missing host
+// dependencies using the supplied lifetime context (normally the daemon's).
+func (c *Core) AutoInstallDependencies(ctx context.Context) {
+	c.dependencyManager().Start(ctx, false)
+}
+
+// StartDependencyInstall triggers a retry pass for missing/failed dependencies
+// and returns false if a pass is already running.
+func (c *Core) StartDependencyInstall() bool {
+	return c.dependencyManager().Start(context.Background(), true)
+}
+
+// DependenciesStatus reports the live dependency installer state.
+func (c *Core) DependenciesStatus() model.Dependencies {
+	return c.dependencyManager().Snapshot(c.toolStatus(false))
 }
 
 func (c *Core) Config() *config.Config { return c.cfg }
@@ -198,6 +279,9 @@ func (c *Core) deviceByID(ctx context.Context, id string) (model.Device, error) 
 // Devices returns the discovered devices. A short freshness cache avoids
 // hammering adb/usbmuxd when the UI polls every two seconds.
 func (c *Core) Devices(ctx context.Context, force bool) []model.Device {
+	c.syncToolPaths()
+	c.discoverMu.Lock()
+	defer c.discoverMu.Unlock()
 	c.mu.Lock()
 	if !force && time.Since(c.lastDiscover) < 3*time.Second {
 		out := append([]model.Device(nil), c.devices...)
@@ -208,39 +292,71 @@ func (c *Core) Devices(ctx context.Context, force bool) []model.Device {
 
 	type result struct {
 		devices []model.Device
+		err     error
 	}
 	androidCh := make(chan result, 1)
 	iosCh := make(chan result, 1)
 	go func() {
-		d, _ := c.android.Discover(ctx)
-		androidCh <- result{d}
+		d, err := c.android.Discover(ctx)
+		androidCh <- result{d, err}
 	}()
 	go func() {
-		d, _ := c.ios.Discover(ctx)
-		iosCh <- result{d}
+		d, err := c.ios.Discover(ctx)
+		iosCh <- result{d, err}
 	}()
 	androidRes := <-androidCh
 	iosRes := <-iosCh
-	devices := append(androidRes.devices, iosRes.devices...)
+	if ctx.Err() != nil {
+		c.mu.Lock()
+		out := append([]model.Device(nil), c.devices...)
+		c.mu.Unlock()
+		return out
+	}
+	anySuccess := androidRes.err == nil || iosRes.err == nil
+	if !anySuccess {
+		c.mu.Lock()
+		out := append([]model.Device(nil), c.devices...)
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Lock()
+	if androidRes.err == nil {
+		c.androidDevices = androidRes.devices
+	}
+	if iosRes.err == nil {
+		c.iosDevices = iosRes.devices
+	}
+	devices := append(append([]model.Device(nil), c.androidDevices...), c.iosDevices...)
 	if devices == nil {
 		devices = []model.Device{}
 	}
 	for i := range devices {
 		c.applyFeatureToggles(&devices[i])
 	}
-	// Prefer the USB entry when the same phone is also reachable over Wi-Fi.
-	// Unplugging the cable then seamlessly reveals the wireless entry.
+	// Prefer the USB entry when the same phone is also reachable over Wi-Fi,
+	// but only if the USB entry is actually online (a stale/offline/unauthorized
+	// USB row must not hide a working wireless connection).
 	usbKeys := map[string]bool{}
 	for _, d := range devices {
-		if d.Transport == model.TransportUSB {
-			usbKeys[d.Driver+"|"+strings.ToLower(d.Name)] = true
+		if d.Transport == model.TransportUSB && d.State == model.StateOnline {
+			key := d.Driver + "|" + strings.ToLower(d.Name)
+			if d.Driver == model.DriverIOS {
+				key = "ios|" + d.Serial
+			}
+			usbKeys[key] = true
 		}
 	}
 	if len(usbKeys) > 0 {
 		filtered := devices[:0]
 		for _, d := range devices {
-			if d.Transport == model.TransportWiFi && usbKeys[d.Driver+"|"+strings.ToLower(d.Name)] {
-				continue
+			if d.Transport == model.TransportWiFi {
+				key := d.Driver + "|" + strings.ToLower(d.Name)
+				if d.Driver == model.DriverIOS {
+					key = "ios|" + d.Serial
+				}
+				if usbKeys[key] {
+					continue
+				}
 			}
 			filtered = append(filtered, d)
 		}
@@ -252,16 +368,21 @@ func (c *Core) Devices(ctx context.Context, force bool) []model.Device {
 		}
 		return devices[i].Name < devices[j].Name
 	})
-	c.mu.Lock()
-	c.devices = devices
+	c.devices = append([]model.Device(nil), devices...)
 	c.lastDiscover = time.Now()
 	c.mu.Unlock()
+	c.refreshRememberedObserved(devices)
 	return append([]model.Device(nil), devices...)
 }
 
 func (c *Core) toolStatus(refresh bool) model.Tools {
+	c.syncToolPaths()
 	c.mu.Lock()
-	if !refresh && !c.toolsAt.IsZero() && time.Since(c.toolsAt) < 30*time.Second {
+	depsGen := uint64(0)
+	if c.deps != nil {
+		depsGen = c.deps.Generation()
+	}
+	if !refresh && !c.toolsAt.IsZero() && time.Since(c.toolsAt) < 30*time.Second && c.toolsDepsGen == depsGen {
 		t := c.toolsCache
 		c.mu.Unlock()
 		return t
@@ -271,6 +392,7 @@ func (c *Core) toolStatus(refresh bool) model.Tools {
 	c.mu.Lock()
 	c.toolsCache = t
 	c.toolsAt = time.Now()
+	c.toolsDepsGen = depsGen
 	c.mu.Unlock()
 	return t
 }
@@ -278,6 +400,11 @@ func (c *Core) toolStatus(refresh bool) model.Tools {
 func (c *Core) State(ctx context.Context, force bool) model.State {
 	devices := c.Devices(ctx, force)
 	t := c.toolStatus(force)
+	remembered := c.rememberedDevices()
+	mdns := c.mdnsServices(ctx)
+	c.mu.Lock()
+	mdnsErr := c.mdnsError
+	c.mu.Unlock()
 	return model.State{
 		Devices:  devices,
 		Sessions: c.ListSessions(),
@@ -285,10 +412,12 @@ func (c *Core) State(ctx context.Context, force bool) model.State {
 		Version:  Version,
 		Tools:    t,
 		Discovery: model.Discovery{
-			MDNS:      c.mdnsServices(ctx),
-			MDNSError: c.mdnsError,
+			MDNS:      mdns,
+			MDNSError: mdnsErr,
 		},
-		SavedEndpoints: c.savedList(),
+		SavedEndpoints: c.savedEndpointsState(remembered),
+		Remembered:     rememberedToState(remembered),
+		Dependencies:   c.dependencyManager().Snapshot(t),
 	}
 }
 
@@ -530,6 +659,7 @@ func validateAddress(address string) (string, error) {
 }
 
 func (c *Core) Connect(ctx context.Context, driver, address string) (string, error) {
+	c.syncToolPaths()
 	if err := requireFeature(c.features().Wireless, "Wireless connections"); err != nil {
 		return "", err
 	}
@@ -540,11 +670,12 @@ func (c *Core) Connect(ctx context.Context, driver, address string) (string, err
 	if err != nil {
 		return "", err
 	}
-	msg, err := c.androidConn.Connect(ctx, addr)
+	msg, err := c.androidConnect().Connect(ctx, addr)
 	if err != nil {
 		return "", err
 	}
 	_ = c.addSaved(addr)
+	c.rememberAndroid(addr, "", "")
 	c.Devices(ctx, true)
 	return msg, nil
 }
@@ -555,10 +686,16 @@ func (c *Core) Disconnect(ctx context.Context, deviceID string) error {
 		return err
 	}
 	if dev.Driver == model.DriverAndroid && dev.Transport == model.TransportWiFi {
-		if err := c.androidConn.Disconnect(ctx, dev.Address); err != nil {
+		if err := c.androidConnect().Disconnect(ctx, dev.Address); err != nil {
 			return err
 		}
 		_ = c.removeSaved(dev.Address)
+		host := endpointHost(dev.Address)
+		if c.remembered.Path != "" {
+			c.rememberedMu.Lock()
+			_, _ = c.remembered.Remove("", dev.Address, host)
+			c.rememberedMu.Unlock()
+		}
 		c.Devices(ctx, true)
 		return nil
 	}
@@ -576,16 +713,33 @@ func (c *Core) PairWireless(ctx context.Context, host, port, code string) (strin
 	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
 		return "", "", errors.New("pairing code must be six digits")
 	}
-	if c.android.ADB == "" {
+	c.syncToolPaths()
+	if c.android.ADBPath() == "" {
 		return "", "", errors.New("adb is not installed or not on PATH")
 	}
-	paired, connected, err := c.androidConn.PairAndConnect(ctx, host, port, code, 8*time.Second)
+	pairCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+	paired, connected, err := c.androidConnect().PairAndConnect(pairCtx, host, port, code, 8*time.Second)
+	if paired != "" {
+		// Persist the paired phone even if mDNS/connect could not find its
+		// wireless-debugging port yet. ReconnectSaved resolves the port from
+		// the host later, and the user can also enter it via Direct connect.
+		if connected != "" {
+			_ = c.addSaved(connected)
+			c.rememberAndroid(connected, host, "")
+			c.Devices(ctx, true)
+			for _, d := range c.Devices(ctx, false) {
+				if d.Driver == model.DriverAndroid && (d.Address == connected || d.Serial == connected) {
+					c.rememberAndroid(connected, host, d.Name)
+					break
+				}
+			}
+		} else {
+			c.rememberAndroid("", host, "")
+		}
+	}
 	if err != nil {
 		return paired, connected, err
-	}
-	if connected != "" {
-		_ = c.addSaved(connected)
-		c.Devices(ctx, true)
 	}
 	return paired, connected, nil
 }
@@ -600,15 +754,42 @@ func savedEndpointHost(ep string) string {
 	return strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
 }
 
+type reconnectTarget struct {
+	host      string
+	endpoints []string
+	legacy    []string
+	record    *connect.SavedDevice
+}
+
+func (t *reconnectTarget) addEndpoint(ep string) bool {
+	ep = strings.TrimSpace(ep)
+	if ep == "" {
+		return false
+	}
+	for _, existing := range t.endpoints {
+		if existing == ep {
+			return false
+		}
+	}
+	t.endpoints = append(t.endpoints, ep)
+	return true
+}
+
 // ReconnectSaved tries remembered Android wireless endpoints that are not
 // currently online. If a phone's saved wireless-debugging port changed after a
 // reboot, it also resolves the saved host through current mDNS connect
-// services and updates the remembered endpoint. Safe to call periodically.
+// services and updates the remembered endpoint. Safe to call periodically;
+// concurrent callers skip instead of queueing so Refresh stays responsive.
 func (c *Core) ReconnectSaved(ctx context.Context) {
 	if !c.features().Wireless {
 		return
 	}
-	c.reconnectMu.Lock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !c.reconnectMu.TryLock() {
+		return
+	}
 	defer c.reconnectMu.Unlock()
 
 	online := map[string]bool{}
@@ -617,64 +798,170 @@ func (c *Core) ReconnectSaved(ctx context.Context) {
 			if canonical, err := validateAddress(d.Address); err == nil {
 				online[canonical] = true
 			}
+			if canonical, err := validateAddress(d.Serial); err == nil {
+				online[canonical] = true
+			}
 		}
 	}
 	saved := c.savedList()
-	if len(saved) == 0 {
+	remembered := c.rememberedDevices()
+	if len(saved) == 0 && len(remembered) == 0 {
 		return
 	}
 
-	// Cache mDNS connect services so a stale saved port can be refreshed to
-	// the phone's current wireless-debugging port on the same host.
+	targetsByHost := map[string]*reconnectTarget{}
+	targetFor := func(host string) *reconnectTarget {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if t, ok := targetsByHost[host]; ok {
+			return t
+		}
+		t := &reconnectTarget{host: host}
+		targetsByHost[host] = t
+		return t
+	}
+	for _, raw := range saved {
+		ep, err := validateAddress(raw)
+		if err != nil {
+			continue
+		}
+		host := savedEndpointHost(ep)
+		if host == "" {
+			continue
+		}
+		t := targetFor(host)
+		t.legacy = append(t.legacy, ep)
+		if !online[ep] {
+			t.addEndpoint(ep)
+		}
+	}
+	for i := range remembered {
+		rec := remembered[i]
+		if rec.Driver != model.DriverAndroid {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(rec.Host))
+		if host == "" {
+			host = endpointHost(rec.Address)
+		}
+		if host == "" {
+			continue
+		}
+		t := targetFor(host)
+		recCopy := rec
+		t.record = &recCopy
+		if rec.Address != "" {
+			if ep, err := validateAddress(rec.Address); err == nil && !online[ep] {
+				t.addEndpoint(ep)
+			}
+		}
+	}
+
+	var targets []*reconnectTarget
+	needReconnect := false
+	for _, t := range targetsByHost {
+		if len(t.endpoints) == 0 && t.record == nil {
+			continue
+		}
+		// If a remembered record's address is already online, nothing to do.
+		if t.record != nil && t.record.Address != "" && online[t.record.Address] {
+			continue
+		}
+		if len(t.endpoints) > 0 || t.record != nil {
+			needReconnect = true
+		}
+		targets = append(targets, t)
+	}
+	if !needReconnect {
+		return
+	}
+
+	// Cache mDNS connect services so a stale save/host-only record can be
+	// resolved to the phone's current wireless-debugging port on same host.
 	mdnsByHost := map[string][]string{}
-	if svcs, err := c.androidConn.DiscoverMDNS(ctx); err == nil {
+	mdnsCtx, mdnsCancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+	if svcs, err := c.androidConnect().DiscoverMDNSFallback(mdnsCtx); err == nil {
 		for _, svc := range svcs {
 			if !strings.Contains(strings.ToLower(svc.Type), "_adb-tls-connect") {
 				continue
 			}
-			host := savedEndpointHost(svc.Address)
+			host := strings.ToLower(savedEndpointHost(svc.Address))
 			if host == "" {
 				continue
 			}
 			mdnsByHost[host] = append(mdnsByHost[host], svc.Address)
 		}
 	}
+	mdnsCancel()
+
+	type attemptResult struct {
+		target   *reconnectTarget
+		endpoint string
+		ok       bool
+	}
+	results := make([]attemptResult, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(i int, t *reconnectTarget) {
+			defer wg.Done()
+			try := func(addr string) bool {
+				if addr == "" {
+					return false
+				}
+				if online[addr] {
+					results[i] = attemptResult{target: t, endpoint: addr, ok: true}
+					return true
+				}
+				attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				_, err := c.androidConnect().Connect(attemptCtx, addr)
+				cancel()
+				return err == nil
+			}
+			for _, ep := range t.endpoints {
+				if try(ep) {
+					results[i] = attemptResult{target: t, endpoint: ep, ok: true}
+					return
+				}
+			}
+			for _, candidate := range mdnsByHost[t.host] {
+				canonical, err := validateAddress(candidate)
+				if err != nil {
+					continue
+				}
+				if try(canonical) {
+					results[i] = attemptResult{target: t, endpoint: canonical, ok: true}
+					return
+				}
+			}
+		}(i, t)
+	}
+	wg.Wait()
 
 	changed := false
-	for _, raw := range saved {
-		ep, err := validateAddress(raw)
-		if err != nil {
+	for _, res := range results {
+		if !res.ok || res.endpoint == "" {
 			continue
 		}
-		if online[ep] {
-			continue
-		}
-		epCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_, connErr := c.androidConn.Connect(epCtx, ep)
-		cancel()
-		if connErr == nil {
-			online[ep] = true
-			changed = true
-			continue
-		}
-		host := savedEndpointHost(ep)
-		for _, candidate := range mdnsByHost[host] {
-			canonical, verr := validateAddress(candidate)
-			if verr != nil || canonical == ep {
-				continue
+		t := res.target
+		for _, old := range t.legacy {
+			if old != res.endpoint {
+				_ = c.removeSaved(old)
 			}
-			candCtx, candCancel := context.WithTimeout(ctx, 4*time.Second)
-			_, candErr := c.androidConn.Connect(candCtx, canonical)
-			candCancel()
-			if candErr != nil {
-				continue
-			}
-			_ = c.removeSaved(ep)
-			_ = c.addSaved(canonical)
-			online[canonical] = true
-			changed = true
-			break
 		}
+		if t.record != nil && t.record.Address != "" && t.record.Address != res.endpoint {
+			_ = c.removeSaved(t.record.Address)
+		}
+		_ = c.addSaved(res.endpoint)
+		host := t.host
+		if host == "" {
+			host = endpointHost(res.endpoint)
+		}
+		name := ""
+		if t.record != nil {
+			name = t.record.Name
+		}
+		c.rememberAndroid(res.endpoint, host, name)
+		changed = true
 	}
 	if changed {
 		c.Devices(ctx, true)

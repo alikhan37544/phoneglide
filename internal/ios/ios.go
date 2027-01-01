@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/alikhan37544/phoneglide/internal/model"
+	"github.com/alikhan37544/phoneglide/internal/winproc"
 )
 
 type Runner interface {
@@ -34,6 +35,7 @@ type ExecRunner struct{}
 
 func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	winproc.Configure(cmd, false)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -57,11 +59,13 @@ type Info struct {
 }
 
 type Driver struct {
-	IDeviceID   string
-	IDeviceInfo string
-	PyMobile    string
-	UxPlay      string
+	ideviceID   string
+	ideviceInfo string
+	pyMobile    string
+	uxplay      string
 	Runner      Runner
+
+	toolsMu sync.RWMutex
 
 	mu    sync.Mutex
 	cache map[string]cachedInfo
@@ -76,16 +80,33 @@ type Driver struct {
 
 func New(ideviceID, ideviceInfo, pyMobile, uxplay string) *Driver {
 	return &Driver{
-		IDeviceID:    ideviceID,
-		IDeviceInfo:  ideviceInfo,
-		PyMobile:     pyMobile,
-		UxPlay:       uxplay,
+		ideviceID:    ideviceID,
+		ideviceInfo:  ideviceInfo,
+		pyMobile:     pyMobile,
+		uxplay:       uxplay,
 		Runner:       ExecRunner{},
 		cache:        map[string]cachedInfo{},
 		wirelessAddr: map[string]string{},
 		wirelessMeta: map[string]Info{},
 		usbIDs:       map[string]bool{},
 	}
+}
+
+// UpdateTools refreshes resolved tool paths after runtime dependency
+// installation without recreating the driver.
+func (d *Driver) UpdateTools(ideviceID, ideviceInfo, pyMobile, uxplay string) {
+	d.toolsMu.Lock()
+	d.ideviceID = ideviceID
+	d.ideviceInfo = ideviceInfo
+	d.pyMobile = pyMobile
+	d.uxplay = uxplay
+	d.toolsMu.Unlock()
+}
+
+func (d *Driver) toolPaths() (ideviceID, ideviceInfo, pyMobile, uxplay string) {
+	d.toolsMu.RLock()
+	defer d.toolsMu.RUnlock()
+	return d.ideviceID, d.ideviceInfo, d.pyMobile, d.uxplay
 }
 
 func (d *Driver) run(ctx context.Context, bin string, args ...string) ([]byte, error) {
@@ -145,10 +166,11 @@ func ParsePyMobileList(output string) []Info {
 }
 
 func (d *Driver) discoverPyMobile(ctx context.Context) ([]Info, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return nil, errors.New("pymobiledevice3 not installed")
 	}
-	out, err := d.run(ctx, d.PyMobile, "usbmux", "list")
+	out, err := d.run(ctx, pyMobile, "usbmux", "list")
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +414,8 @@ func (d *Driver) storeWirelessMeta(id string, info Info) {
 }
 
 func (d *Driver) discoverWireless(ctx context.Context) []Info {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return nil
 	}
 	d.wirelessMu.Lock()
@@ -404,7 +427,7 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	d.wirelessMu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	out, err := d.run(cctx, d.PyMobile, "remote", "browse", "--timeout", "1.2", "--no-native")
+	out, err := d.run(cctx, pyMobile, "remote", "browse", "--timeout", "1.2", "--no-native")
 	cancel()
 	if err != nil {
 		// Transient Bonjour/CLI failure: keep the last known wireless devices
@@ -425,7 +448,7 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 			if !ok {
 				info = Info{UDID: w.Identifier}
 				mctx, mcancel := context.WithTimeout(ctx, 4*time.Second)
-				if metaOut, metaErr := d.run(mctx, d.PyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", w.Identifier); metaErr == nil {
+				if metaOut, metaErr := d.run(mctx, pyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", w.Identifier); metaErr == nil {
 					var raw map[string]any
 					if json.Unmarshal(metaOut, &raw) == nil {
 						if v, _ := raw["DeviceName"].(string); v != "" {
@@ -477,6 +500,11 @@ func (d *Driver) wirelessEndpoint(udid string) string {
 	return d.wirelessAddr[udid]
 }
 
+// WirelessEndpoint returns the last known RemotePairing host:port for a UDID.
+func (d *Driver) WirelessEndpoint(udid string) string {
+	return d.wirelessEndpoint(udid)
+}
+
 // deviceArgs returns the pymobiledevice3 device-selection flags for a USB
 // device or a RemotePairing (Wi-Fi) device.
 func (d *Driver) deviceArgs(udid string) []string {
@@ -491,10 +519,11 @@ func (d *Driver) deviceArgs(udid string) []string {
 }
 
 func (d *Driver) discoverLibIMobile(ctx context.Context) ([]Info, error) {
-	if d.IDeviceID == "" {
+	ideviceID, ideviceInfo, _, _ := d.toolPaths()
+	if ideviceID == "" {
 		return nil, errors.New("idevice_id not installed")
 	}
-	out, err := d.run(ctx, d.IDeviceID, "-l")
+	out, err := d.run(ctx, ideviceID, "-l")
 	if err != nil {
 		return nil, err
 	}
@@ -507,9 +536,9 @@ func (d *Driver) discoverLibIMobile(ctx context.Context) ([]Info, error) {
 		}
 		seen[udid] = true
 		info := Info{UDID: udid, Connection: "USB"}
-		if d.IDeviceInfo != "" {
+		if ideviceInfo != "" {
 			for _, kv := range [][2]string{{"DeviceName", "name"}, {"ProductVersion", "version"}, {"ProductType", "product"}} {
-				if val, err := d.run(ctx, d.IDeviceInfo, "-u", udid, "-k", kv[0]); err == nil {
+				if val, err := d.run(ctx, ideviceInfo, "-u", udid, "-k", kv[0]); err == nil {
 					v := strings.TrimSpace(string(val))
 					switch kv[1] {
 					case "name":
@@ -539,6 +568,10 @@ func transportFromConnection(connection string) string {
 }
 
 func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
+	_, _, pyMobile, uxplay := d.toolPaths()
+	dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ctx = dctx
 	infos, err := d.discoverPyMobile(ctx)
 	if err != nil || len(infos) == 0 {
 		if libInfos, libErr := d.discoverLibIMobile(ctx); libErr == nil && len(libInfos) > 0 {
@@ -619,7 +652,7 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 				Notes:     []string{},
 			},
 		}
-		if major >= 27 && d.PyMobile != "" {
+		if major >= 27 && pyMobile != "" {
 			dev.Capabilities.Mirror = true
 			dev.Capabilities.CoreDevice = true
 			dev.Capabilities.Control = true
@@ -627,7 +660,7 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 			dev.Capabilities.Apps = true
 			dev.Capabilities.Clipboard = true
 			dev.Capabilities.Screenshot = true
-			if d.UxPlay != "" {
+			if uxplay != "" {
 				dev.Capabilities.AirPlay = true
 			}
 			note := "iOS 27+ CoreDevice: requires Developer Mode and a mounted Developer Disk Image"
@@ -635,7 +668,7 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 				note = "Wireless CoreDevice over RemotePairing (Wi-Fi/hotspot). Keep the phone and computer on the same network; USB stays the fastest transport."
 			}
 			dev.Capabilities.Notes = append(dev.Capabilities.Notes, note)
-		} else if d.UxPlay != "" {
+		} else if uxplay != "" {
 			dev.Capabilities.Mirror = true
 			dev.Capabilities.AirPlay = true
 			dev.Capabilities.Notes = append(dev.Capabilities.Notes,
@@ -655,10 +688,13 @@ func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 }
 
 func (d *Driver) version(ctx context.Context, udid string) string {
-	if d.IDeviceInfo == "" {
+	_, ideviceInfo, _, _ := d.toolPaths()
+	if ideviceInfo == "" {
 		return ""
 	}
-	out, err := d.run(ctx, d.IDeviceInfo, "-u", udid, "-k", "ProductVersion")
+	vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := d.run(vctx, ideviceInfo, "-u", udid, "-k", "ProductVersion")
 	if err != nil {
 		return ""
 	}
@@ -666,11 +702,12 @@ func (d *Driver) version(ctx context.Context, udid string) string {
 }
 
 func (d *Driver) Detail(ctx context.Context, udid string) (map[string]string, error) {
+	_, ideviceInfo, pyMobile, _ := d.toolPaths()
 	detail := map[string]string{}
-	if d.IDeviceInfo != "" {
+	if ideviceInfo != "" {
 		keys := []string{"DeviceName", "ProductType", "ProductVersion", "BuildVersion", "SerialNumber", "UniqueDeviceID", "BatteryCurrentCapacity", "WiFiAddress"}
 		for _, key := range keys {
-			out, err := d.run(ctx, d.IDeviceInfo, "-u", udid, "-k", key)
+			out, err := d.run(ctx, ideviceInfo, "-u", udid, "-k", key)
 			if err != nil {
 				continue
 			}
@@ -679,7 +716,7 @@ func (d *Driver) Detail(ctx context.Context, udid string) (map[string]string, er
 			}
 		}
 	}
-	if len(detail) == 0 && d.PyMobile != "" {
+	if len(detail) == 0 && pyMobile != "" {
 		infos, err := d.discoverPyMobile(ctx)
 		if err == nil {
 			for _, info := range infos {
@@ -717,11 +754,12 @@ func (d *Driver) Detail(ctx context.Context, udid string) (map[string]string, er
 // RemotePairing setup over an existing trusted USB connection. It must be
 // called with the USB UDID while the iPhone is connected by cable.
 func (d *Driver) EnableWireless(ctx context.Context, udid string) (string, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return "", errors.New("pymobiledevice3 is not installed")
 	}
 	var msgs []string
-	if out, err := d.run(ctx, d.PyMobile, "lockdown", "wifi-connections", "on", "--udid", udid); err != nil {
+	if out, err := d.run(ctx, pyMobile, "lockdown", "wifi-connections", "on", "--udid", udid); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()
@@ -730,7 +768,7 @@ func (d *Driver) EnableWireless(ctx context.Context, udid string) (string, error
 	} else {
 		msgs = append(msgs, "Wi-Fi connections enabled")
 	}
-	if out, err := d.run(ctx, d.PyMobile, "lockdown", "remotepairing", "--pair", "--udid", udid); err != nil {
+	if out, err := d.run(ctx, pyMobile, "lockdown", "remotepairing", "--pair", "--udid", udid); err != nil {
 		// Already-paired devices may exit non-zero after reporting completion.
 		msg := strings.TrimSpace(string(out))
 		lower := strings.ToLower(msg)
@@ -753,7 +791,8 @@ func (d *Driver) EnableWireless(ctx context.Context, udid string) (string, error
 }
 
 func (d *Driver) MirrorCommand(udid string, port int, noAudio bool) (string, []string, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return "", nil, errors.New("pymobiledevice3 is not installed; install it to mirror iOS 27+ devices")
 	}
 	if port <= 0 {
@@ -764,7 +803,7 @@ func (d *Driver) MirrorCommand(udid string, port int, noAudio bool) (string, []s
 		args = append(args, "--no-audio")
 	}
 	args = append(args, d.deviceArgs(udid)...)
-	return d.PyMobile, args, nil
+	return pyMobile, args, nil
 }
 
 // NativeMirrorCommand starts pymobiledevice3's RFB server, which decodes the
@@ -772,7 +811,8 @@ func (d *Driver) MirrorCommand(udid string, port int, noAudio bool) (string, []s
 // and serves Raw BGRA frames. PhoneGlide's built-in viewer consumes this, so
 // browsers never need HEVC WebCodecs support.
 func (d *Driver) NativeMirrorCommand(udid string, port int) (string, []string, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return "", nil, errors.New("pymobiledevice3 is not installed; install it for iOS 27+ CoreDevice features")
 	}
 	if port <= 0 {
@@ -785,28 +825,30 @@ func (d *Driver) NativeMirrorCommand(udid string, port int) (string, []string, e
 		"--decoder", "auto",
 	}
 	args = append(args, d.deviceArgs(udid)...)
-	return d.PyMobile, args, nil
+	return pyMobile, args, nil
 }
 
 func (d *Driver) AirPlayCommand(title string) (string, []string, error) {
-	if d.UxPlay == "" {
+	_, _, _, uxplay := d.toolPaths()
+	if uxplay == "" {
 		return "", nil, errors.New("uxplay is not installed; install UxPlay for AirPlay mirroring on older iPhones")
 	}
 	if title == "" {
 		title = "PhoneGlide"
 	}
-	return d.UxPlay, []string{"-n", title, "-vsync", "no"}, nil
+	return uxplay, []string{"-n", title, "-vsync", "no"}, nil
 }
 
 // ---- iOS 27+ CoreDevice features ----
 
 func (d *Driver) coreDevice(ctx context.Context, udid string, args ...string) ([]byte, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return nil, errors.New("pymobiledevice3 is not installed; install it for iOS 27+ CoreDevice features")
 	}
 	full := append([]string{"developer", "core-device"}, args...)
 	full = append(full, d.deviceArgs(udid)...)
-	return d.run(ctx, d.PyMobile, full...)
+	return d.run(ctx, pyMobile, full...)
 }
 
 func stringValue(v any) string {
@@ -922,11 +964,13 @@ func (d *Driver) ClipboardGet(ctx context.Context, udid string) (string, error) 
 }
 
 func (d *Driver) ClipboardSet(ctx context.Context, udid, text string) error {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return errors.New("pymobiledevice3 is not installed; install it for iOS 27+ CoreDevice features")
 	}
 	args := append([]string{"developer", "core-device", "copy"}, d.deviceArgs(udid)...)
-	cmd := exec.CommandContext(ctx, d.PyMobile, args...)
+	cmd := exec.CommandContext(ctx, pyMobile, args...)
+	winproc.Configure(cmd, false)
 	cmd.Stdin = strings.NewReader(text)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -984,7 +1028,8 @@ func (d *Driver) Orientation(ctx context.Context, udid string) (string, error) {
 }
 
 func (d *Driver) Screenshot(ctx context.Context, udid string) ([]byte, error) {
-	if d.PyMobile == "" {
+	_, _, pyMobile, _ := d.toolPaths()
+	if pyMobile == "" {
 		return nil, errors.New("pymobiledevice3 is not installed; install it for iOS 27+ CoreDevice features")
 	}
 	tmp, err := os.CreateTemp("", "phoneglide-ios-shot-*.png")
@@ -995,7 +1040,7 @@ func (d *Driver) Screenshot(ctx context.Context, udid string) ([]byte, error) {
 	_ = tmp.Close()
 	defer os.Remove(name)
 	args := append([]string{"developer", "core-device", "screen-capture", "screenshot", name}, d.deviceArgs(udid)...)
-	out, err := d.run(ctx, d.PyMobile, args...)
+	out, err := d.run(ctx, pyMobile, args...)
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {

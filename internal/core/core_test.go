@@ -38,7 +38,7 @@ func TestBuildAndroidArgsMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-s", "192.168.1.8:43965", "--no-audio", "--turn-screen-off", "--stay-awake", "--always-on-top", "--max-size=1024", "--video-bit-rate=8M", "--max-fps=60"} {
+	for _, want := range []string{"-s", "192.168.1.8:43965", "--render-fit=letterbox", "--no-audio", "--turn-screen-off", "--stay-awake", "--always-on-top", "--max-size=1024", "--video-bit-rate=8M", "--max-fps=60"} {
 		if !contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
 		}
@@ -54,9 +54,28 @@ func TestBuildAndroidArgsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--new-display=1920x1080/240", "--flex-display", "--start-app=org.mozilla.firefox", "--keep-active", "--no-vd-system-decorations"} {
+	for _, want := range []string{"--render-fit=letterbox", "--new-display=1920x1080/240", "--flex-display", "--start-app=org.mozilla.firefox", "--keep-active", "--no-vd-system-decorations"} {
 		if !contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
+		}
+	}
+	for _, unwanted := range []string{"--capture-orientation=@", "--capture-orientation"} {
+		if contains(args, unwanted) {
+			t.Errorf("unexpected %q in app args: %v", unwanted, args)
+		}
+	}
+	// Orientation-locked apps use a fixed virtual display (no flex) so they
+	// rotate once and scale/letterbox instead of fighting the window shape.
+	fixedArgs, err := buildAndroidArgsWithFlex(androidDevice(), req, "auto", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(fixedArgs, "--flex-display") {
+		t.Errorf("fixed-orientation app must not use flex display: %v", fixedArgs)
+	}
+	for _, want := range []string{"--render-fit=letterbox", "--new-display=1920x1080/240", "--start-app=org.mozilla.firefox", "--keep-active", "--no-vd-system-decorations"} {
+		if !contains(fixedArgs, want) {
+			t.Errorf("fixed app missing %q in %v", want, fixedArgs)
 		}
 	}
 	// clamp and validate
@@ -113,6 +132,23 @@ func TestBuildAndroidArgsQualityProfiles(t *testing.T) {
 	if !contains(args, "--max-fps=60") {
 		t.Errorf("auto Wi-Fi missing --max-fps=60: %v", args)
 	}
+	// Flex app windows must not cap their virtual display size, otherwise they
+	// cannot match arbitrary window shapes/sizes.
+	appArgs, err := buildAndroidArgsWithFlex(dev, model.SessionRequest{Kind: model.KindApp, Package: "com.example.app"}, "data_saver", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(appArgs, "--max-size=720") || !contains(appArgs, "--video-bit-rate=800K") || !contains(appArgs, "--max-fps=30") {
+		t.Errorf("flex app quality args unexpected: %v", appArgs)
+	}
+	// Fixed-orientation app windows keep the stream cap but still scale.
+	fixedArgs, err := buildAndroidArgsWithFlex(dev, model.SessionRequest{Kind: model.KindApp, Package: "com.example.app"}, "data_saver", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(fixedArgs, "--max-size=720") {
+		t.Errorf("fixed app profile cap missing: %v", fixedArgs)
+	}
 }
 
 func TestBuildAndroidArgsDesktop(t *testing.T) {
@@ -120,9 +156,14 @@ func TestBuildAndroidArgsDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--new-display=1600x1000/160", "--flex-display", "--keep-active"} {
+	for _, want := range []string{"--render-fit=letterbox", "--new-display=1600x1000/160", "--flex-display", "--keep-active"} {
 		if !contains(args, want) {
 			t.Errorf("missing %q in %v", want, args)
+		}
+	}
+	for _, unwanted := range []string{"--capture-orientation=@", "--capture-orientation"} {
+		if contains(args, unwanted) {
+			t.Errorf("unexpected %q in desktop args: %v", unwanted, args)
 		}
 	}
 	if contains(args, "--no-vd-system-decorations") {
@@ -211,7 +252,7 @@ func TestAndroidQualityChangeRestartsActiveSession(t *testing.T) {
 	dev := androidDevice()
 	dev.Transport = model.TransportUSB
 	req := model.SessionRequest{DeviceID: dev.ID, Kind: model.KindMirror}
-	first, err := c.startAndroidSession(req, dev)
+	first, err := c.startAndroidSession(context.Background(), req, dev)
 	if err != nil {
 		t.Fatal(err)
 	}

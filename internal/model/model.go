@@ -152,11 +152,50 @@ type Tools struct {
 }
 
 type State struct {
-	Devices        []Device  `json:"devices"`
-	Sessions       []Session `json:"sessions"`
-	Platform       string    `json:"platform"`
-	Version        string    `json:"version"`
-	Tools          Tools     `json:"tools"`
-	Discovery      Discovery `json:"discovery"`
-	SavedEndpoints []string  `json:"saved_endpoints,omitempty"`
+	Devices        []Device           `json:"devices"`
+	Sessions       []Session          `json:"sessions"`
+	Platform       string             `json:"platform"`
+	Version        string             `json:"version"`
+	Tools          Tools              `json:"tools"`
+	Discovery      Discovery          `json:"discovery"`
+	SavedEndpoints []string           `json:"saved_endpoints,omitempty"`
+	Remembered     []RememberedDevice `json:"remembered_devices,omitempty"`
+	Dependencies   Dependencies       `json:"dependencies"`
+}
+
+// Dependency describes one host tool managed by PhoneGlide's automatic
+// per-user dependency installer.
+type Dependency struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required"`
+	Installed   bool   `json:"installed"`
+	Managed     bool   `json:"managed,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Path        string `json:"path,omitempty"`
+	State       string `json:"state"`
+	Progress    int    `json:"progress,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// Dependencies is the live status of host tool provisioning.
+type Dependencies struct {
+	ManagedDir string       `json:"managed_dir,omitempty"`
+	Installing bool         `json:"installing"`
+	Ready      bool         `json:"ready"`
+	Items      []Dependency `json:"items"`
+}
+
+// RememberedDevice is a persisted paired/connected device shown even when it
+// is currently offline. Pairing secrets stay in adb/usbmuxd/pymobiledevice3.
+type RememberedDevice struct {
+	Driver   string `json:"driver"` // android | ios
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	Serial   string `json:"serial,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Address  string `json:"address,omitempty"`
+	LastSeen string `json:"last_seen,omitempty"`
 }

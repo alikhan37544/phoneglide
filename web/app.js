@@ -37,6 +37,7 @@ const TOOL_LABELS = {
   qrencode: 'qrencode',
   ifuse: 'ifuse',
 };
+const REQUIRED_TOOLS = new Set(['adb', 'scrcpy']);
 
 const KIND_LABELS = {
   mirror: 'Phone mirror',
@@ -262,14 +263,19 @@ const state = {
   resetScroll: false,
   stateSeq: 0,
   entering: true,
+  depsDismissedKey: '',
+  depsPrompt: null,
+  depsWasBusy: false,
 };
 
 const pending = {
   launches: new Set(),
   stops: new Set(),
   disconnects: new Set(),
+  forgets: new Set(),
   connect: false,
   refresh: false,
+  deps: false,
 };
 
 /* Device screenshot preview is intentionally lightweight; schematics remain the fallback. */
@@ -779,8 +785,8 @@ async function api(path, opts) {
     headers.set('Content-Type', 'application/json');
   }
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const timeoutMs = Number(opts.timeout) > 0 ? Number(opts.timeout) : 20000;
-  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (_) { /* ignore */ } }, timeoutMs) : null;
+  const timeoutMs = opts.timeout === 0 ? 0 : (Number(opts.timeout) > 0 ? Number(opts.timeout) : 20000);
+  const timer = controller && timeoutMs > 0 ? setTimeout(() => { try { controller.abort(); } catch (_) { /* ignore */ } }, timeoutMs) : null;
   let res;
   try {
     res = await fetch(path, { method, headers, body, cache: 'no-store', signal: controller ? controller.signal : undefined });
@@ -1074,6 +1080,8 @@ function renderBoot(text) {
 
 async function startMain() {
   stopTimers();
+  state.depsDismissedKey = '';
+  state.depsPrompt = null;
   renderBoot();
   loadMirrorQuality();
   try {
@@ -1088,27 +1096,37 @@ async function startMain() {
 
 async function refreshState() {
   const seq = ++state.stateSeq;
+  const prevDeps = state.data && state.data.dependencies;
+  const hadError = Boolean(state.daemonError);
   const data = normalizeState(await api('/api/state'));
   if (seq !== state.stateSeq) return state.data || data;
   state.data = data;
   state.daemonError = '';
+  if (hadError) state.depsDismissedKey = '';
+  noteDependencyTransitions(prevDeps, data.dependencies);
   renderMain();
+  promptInstallDependencies();
   return data;
 }
 
 async function pollState() {
   if (state.polling || pending.refresh || !state.token || document.hidden) return;
-  if (state.modalStack.length || cmdkCleanup || document.querySelector('.cmdk-overlay:not(.closing)') || inAppOverlayCleanup) return;
+  const blockingModal = state.modalStack.length && !(state.modalStack.length === 1 && dependencyPromptOpen());
+  if (blockingModal || cmdkCleanup || document.querySelector('.cmdk-overlay:not(.closing)') || inAppOverlayCleanup) return;
   state.polling = true;
   const seq = ++state.stateSeq;
   try {
+    const prevDeps = state.data && state.data.dependencies;
     const data = normalizeState(await api('/api/state'));
     if (seq !== state.stateSeq) return;
     const changed = JSON.stringify(data) !== JSON.stringify(state.data);
     const hadError = Boolean(state.daemonError);
     state.data = data;
     state.daemonError = '';
+    if (hadError) state.depsDismissedKey = '';
+    noteDependencyTransitions(prevDeps, data.dependencies);
     if (changed || hadError) renderMain();
+    promptInstallDependencies();
     // Refresh the device preview on every poll even when metadata is stable.
     const previewDev = (data.devices || []).find(d => d.id === state.selectedId) || (data.devices || [])[0];
     if (previewDev) hydrateDevicePreview(previewDev);
@@ -1117,6 +1135,7 @@ async function pollState() {
     const message = e.message || 'Cannot reach the PhoneGlide daemon.';
     if (state.daemonError !== message) {
       state.daemonError = message;
+      state.depsDismissedKey = '';
       if (document.querySelector('.app-shell')) renderMain();
       else if (!state.data) renderMain();
     }
@@ -1134,6 +1153,18 @@ function normalizeState(data) {
     version: typeof d.version === 'string' ? d.version : '',
     tools: (d.tools && typeof d.tools === 'object' && !Array.isArray(d.tools)) ? d.tools : {},
     savedEndpoints: Array.isArray(d.saved_endpoints) ? d.saved_endpoints.filter(x => typeof x === 'string' && x.trim()) : [],
+    rememberedDevices: Array.isArray(d.remembered_devices) ? d.remembered_devices
+      .filter(x => x && typeof x === 'object' && typeof x.id === 'string' && x.id.trim())
+      .map(x => ({
+        driver: typeof x.driver === 'string' ? x.driver : '',
+        id: x.id.trim(),
+        name: typeof x.name === 'string' ? x.name.trim() : '',
+        serial: typeof x.serial === 'string' ? x.serial.trim() : '',
+        host: typeof x.host === 'string' ? x.host.trim() : '',
+        address: typeof x.address === 'string' ? x.address.trim() : '',
+        lastSeen: typeof x.last_seen === 'string' ? x.last_seen : '',
+      })) : [],
+    dependencies: normalizeDependencies(d.dependencies),
     discovery: {
       mdns: (d.discovery && Array.isArray(d.discovery.mdns)) ? d.discovery.mdns.filter(x => x && typeof x === 'object') : [],
       mdns_error: (d.discovery && typeof d.discovery.mdns_error === 'string') ? d.discovery.mdns_error : '',
@@ -1141,12 +1172,502 @@ function normalizeState(data) {
   };
 }
 
+const DEP_BUSY_STATES = new Set(['pending', 'downloading', 'extracting', 'verifying', 'installing']);
+
+function normalizeDependencies(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const items = Array.isArray(src.items) ? src.items
+    .filter(x => x && typeof x === 'object' && typeof x.id === 'string' && x.id.trim())
+    .map(x => ({
+      id: x.id.trim(),
+      name: typeof x.name === 'string' ? x.name : x.id,
+      description: typeof x.description === 'string' ? x.description : '',
+      required: x.required !== false,
+      installed: Boolean(x.installed),
+      managed: Boolean(x.managed),
+      version: typeof x.version === 'string' ? x.version : '',
+      path: typeof x.path === 'string' ? x.path : '',
+      state: typeof x.state === 'string' ? x.state : (x.installed ? 'installed' : 'missing'),
+      progress: Number.isFinite(Number(x.progress)) ? Math.max(0, Math.min(100, Number(x.progress))) : 0,
+      message: typeof x.message === 'string' ? x.message : '',
+      error: typeof x.error === 'string' ? x.error : '',
+    })) : [];
+  return {
+    managedDir: typeof src.managed_dir === 'string' ? src.managed_dir : '',
+    installing: Boolean(src.installing),
+    ready: Boolean(src.ready),
+    items,
+  };
+}
+
+function dependenciesMissing(deps) {
+  if (!deps || !Array.isArray(deps.items)) return [];
+  return deps.items.filter(dep => !dep.installed);
+}
+
+function depIsBusy(dep) {
+  return Boolean(dep && !dep.installed && DEP_BUSY_STATES.has(dep.state));
+}
+
+function depIsFailed(dep) {
+  return Boolean(dep && !dep.installed && (dep.state === 'error' || dep.error));
+}
+
+function dependenciesInstalling(deps) {
+  if (!deps) return false;
+  if (deps.installing) return true;
+  return (deps.items || []).some(dep => depIsBusy(dep));
+}
+
+function dependenciesSummary(deps) {
+  if (!deps || !Array.isArray(deps.items) || !deps.items.length) return null;
+  const missing = dependenciesMissing(deps);
+  const requiredMissing = missing.filter(dep => dep.required !== false);
+  const optionalMissing = missing.filter(dep => dep.required === false);
+  const failed = missing.filter(depIsFailed);
+  const failedRequired = failed.filter(dep => dep.required !== false);
+  const failedOptional = failed.filter(dep => dep.required === false);
+  const installing = dependenciesInstalling(deps);
+  if (installing) {
+    const active = missing.find(dep => depIsBusy(dep) && dep.progress > 0) || missing.find(depIsBusy);
+    const pct = active && active.progress > 0 ? Math.round(active.progress) : null;
+    const optional = Boolean(active && active.required === false);
+    return {
+      kind: 'warn',
+      text: active && active.name
+        ? `Installing ${optional ? 'optional ' : ''}${active.name}…`
+        : (requiredMissing.length || !missing.length ? 'Installing dependencies…' : 'Installing optional dependencies…'),
+      detail: active
+        ? [active.message || '', pct !== null ? `${pct}%` : ''].filter(Boolean).join(' · ')
+        : '',
+      installing: true,
+    };
+  }
+  if (failedRequired.length) {
+    return {
+      kind: 'err',
+      text: `Dependency setup failed (${failedRequired.length})`,
+      detail: failedRequired.map(d => d.error || d.name).join(' · '),
+      installing: false,
+    };
+  }
+  if (requiredMissing.length) {
+    return {
+      kind: 'warn',
+      text: `${requiredMissing.length} required dependenc${requiredMissing.length === 1 ? 'y' : 'ies'} missing`,
+      detail: requiredMissing.map(d => d.name).join(', '),
+      installing: false,
+    };
+  }
+  if (failedOptional.length) {
+    return {
+      kind: 'warn',
+      text: `Optional dependency failed (${failedOptional.length})`,
+      detail: failedOptional.map(d => d.error || d.name).join(' · '),
+      installing: false,
+    };
+  }
+  if (optionalMissing.length) {
+    return {
+      kind: 'warn',
+      text: `Optional: ${optionalMissing.map(d => d.name || d.id).join(', ')} missing`,
+      detail: optionalMissing.map(d => d.name).join(', '),
+      installing: false,
+    };
+  }
+  return null;
+}
+
+function depStateLabel(state) {
+  switch (state) {
+    case 'pending': return 'Queued';
+    case 'downloading': return 'Downloading';
+    case 'extracting': return 'Extracting';
+    case 'verifying': return 'Verifying';
+    case 'installing': return 'Installing';
+    case 'error': return 'Failed';
+    case 'installed': return 'Installed';
+    default: return 'Missing';
+  }
+}
+
+function dependencyRowModel(dep) {
+  const busy = depIsBusy(dep);
+  const failed = depIsFailed(dep);
+  const stateLabel = depStateLabel(dep.state);
+  const status = dep.installed ? (dep.version ? dep.version.replace(/^scrcpy\s+/i, 'v') : 'Installed')
+    : failed ? 'Install failed'
+    : busy ? stateLabel
+    : 'Missing';
+  const extraMsg = dep.message && dep.message !== status && dep.message !== stateLabel ? dep.message : '';
+  const pct = Math.max(0, Math.min(100, dep.progress || 0));
+  const indeterminate = busy && !(pct > 0);
+  const progressLabel = `${dep.name || dep.id} installation`;
+  const progressText = busy
+    ? `${stateLabel}${!indeterminate ? ' ' + Math.round(pct) + '%' : ''}${extraMsg ? ' — ' + extraMsg : ''}`
+    : '';
+  return { busy, failed, stateLabel, status, extraMsg, pct, indeterminate, progressLabel, progressText };
+}
+
+function applyDependencyProgress(el, model) {
+  if (!el || !model) return;
+  el.classList.toggle('is-indeterminate', model.indeterminate);
+  el.setAttribute('aria-label', model.progressLabel);
+  el.setAttribute('aria-valuetext', model.progressText);
+  if (model.indeterminate) {
+    el.removeAttribute('aria-valuenow');
+  } else {
+    el.setAttribute('aria-valuemin', '0');
+    el.setAttribute('aria-valuemax', '100');
+    el.setAttribute('aria-valuenow', String(Math.round(model.pct)));
+  }
+  const bar = el.querySelector('.dep-progress-bar');
+  if (bar) bar.style.width = model.indeterminate ? '' : `${model.pct}%`;
+}
+
+function buildDependenciesPanel(deps) {
+  if (!deps || !Array.isArray(deps.items) || !deps.items.length) return null;
+  const missing = dependenciesMissing(deps);
+  const installing = dependenciesInstalling(deps);
+  if (!installing && !missing.length) return null;
+  const rows = deps.items.map(dep => {
+    const model = dependencyRowModel(dep);
+    const optional = dep.required === false;
+    const iconNode = dep.installed ? h('span', { class: 'dep-icon' }, icon('check'))
+      : model.failed ? h('span', { class: 'dep-icon' }, icon('alert'))
+      : model.busy ? h('span', { class: 'dep-icon' }, spinner())
+      : h('span', { class: 'dep-icon' }, icon('download'));
+    const progressEl = model.busy ? h('div', { class: 'dep-progress', role: 'progressbar' },
+      h('span', { class: 'dep-progress-bar' })) : null;
+    if (progressEl) applyDependencyProgress(progressEl, model);
+    return h('div', {
+      class: `dep-row${dep.installed ? ' is-ok' : ''}${model.failed ? ' is-error' : ''}${model.busy ? ' is-busy' : ''}`,
+      dataset: { depId: dep.id },
+      title: dep.path || dep.error || dep.description || '',
+    },
+      iconNode,
+      h('div', { class: 'dep-body' },
+        h('div', { class: 'dep-top' },
+          h('span', { class: 'dep-name-row' },
+            h('span', { class: 'dep-name' }, dep.name || dep.id),
+            optional ? h('span', { class: 'dep-badge optional' }, 'Optional') : null
+          ),
+          h('span', { class: 'dep-state' }, model.status)
+        ),
+        dep.description && !dep.installed && !model.failed ? h('div', { class: 'dep-desc' }, dep.description) : null,
+        progressEl,
+        h('div', { class: 'dep-msg', hidden: !model.extraMsg }, model.extraMsg || ''),
+        model.failed && dep.error ? h('div', { class: 'dep-error', role: 'alert' }, dep.error) : null
+      )
+    );
+  });
+  const retry = (!installing && missing.length)
+    ? h('button', {
+      type: 'button', class: 'btn btn-paper btn-xs deps-retry', disabled: pending.deps,
+      onclick: installDependencies,
+    }, pending.deps ? spinner() : icon('refresh'), h('span', null, pending.deps ? 'Starting…' : 'Install missing'))
+    : null;
+  const missingRequired = missing.some(dep => dep.required !== false);
+  const panelTitle = installing
+    ? (deps.ready && missing.length && !missingRequired ? 'Installing optional dependencies…' : 'Installing dependencies automatically…')
+    : 'Dependencies';
+  return h('div', { class: 'deps-panel' },
+    h('div', { class: 'deps-head', role: 'status', 'aria-live': 'polite' },
+      h('span', { class: 'deps-title' },
+        installing ? spinner() : icon('download'),
+        h('span', null, panelTitle)
+      ),
+      missing.length ? h('span', { class: 'count-sticker' }, `${missing.length} missing`) : null
+    ),
+    ...rows,
+    retry
+  );
+}
+
+function patchDependenciesPanel(panel, deps) {
+  if (!panel || !deps || !Array.isArray(deps.items)) return;
+  const byId = new Map(deps.items.map(dep => [dep.id, dep]));
+  for (const row of panel.querySelectorAll('.dep-row[data-dep-id]')) {
+    const dep = byId.get(row.dataset.depId);
+    if (!dep) continue;
+    const model = dependencyRowModel(dep);
+    const progressEl = row.querySelector('.dep-progress');
+    if (progressEl && model.busy) applyDependencyProgress(progressEl, model);
+    const msgEl = row.querySelector('.dep-msg');
+    if (msgEl) {
+      msgEl.textContent = model.extraMsg || '';
+      msgEl.hidden = !model.extraMsg;
+    }
+  }
+}
+
+function patchSidebarDependencies(sidebar, deps) {
+  if (!sidebar || !deps) return;
+  const card = sidebar.querySelector('.tools-card');
+  if (!card) return;
+  const summary = dependenciesSummary(deps);
+  if (summary) {
+    const metaEl = card.querySelector('.side-card-meta');
+    if (metaEl) metaEl.textContent = summary.text;
+    const summaryEl = card.querySelector('.tool-summary');
+    if (summaryEl) {
+      const missingOptionalOnly = deps.ready && dependenciesMissing(deps).length > 0 && !dependenciesMissing(deps).some(dep => dep.required !== false);
+      summaryEl.textContent = summary.installing
+        ? (missingOptionalOnly ? 'Installing optional tools…' : 'Installing missing tools automatically…')
+        : summary.text;
+      summaryEl.title = summary.detail || summary.text;
+    }
+  }
+  patchDependenciesPanel(card.querySelector('.deps-panel'), deps);
+}
+
+function patchTopDependencySummary(deps) {
+  const summary = dependenciesSummary(deps);
+  if (!summary) return;
+  const pill = document.querySelector('.main-top [data-deps-summary]');
+  if (!pill) return;
+  pill.title = summary.detail || summary.text;
+}
+
+async function installDependencies() {
+  if (pending.deps) return;
+  pending.deps = true;
+  renderMain();
+  try {
+    const res = await api('/api/dependencies/install', { method: 'POST' });
+    if (res && res.started === false) toast('Dependency installation is already running', 'info');
+    else toast('Installing missing dependencies automatically…', 'info');
+    if (res && res.dependencies) {
+      noteDependencyTransitions(state.data && state.data.dependencies, res.dependencies);
+      if (state.data) state.data.dependencies = normalizeDependencies(res.dependencies);
+    }
+  } catch (e) {
+    if (e && e.status !== 401) toast(`Could not start dependency installation: ${(e && e.message) || 'unknown error'}`, 'error');
+  } finally {
+    pending.deps = false;
+    await refreshAfterMutation();
+  }
+}
+
+function noteDependencyTransitions(prevDeps, nextDeps) {
+  if (!nextDeps) return;
+  const prevBusy = Boolean(state.depsWasBusy) || dependenciesInstalling(prevDeps);
+  const nextBusy = dependenciesInstalling(nextDeps);
+  state.depsWasBusy = nextBusy;
+  if (prevBusy && !nextBusy) {
+    const failed = dependenciesMissing(nextDeps).filter(depIsFailed);
+    if (failed.length) {
+      state.depsDismissedKey = '';
+      const failedRequired = failed.find(dep => dep.required !== false);
+      const target = failedRequired || failed[0];
+      toast(`${failedRequired ? 'Dependency' : 'Optional dependency'} install failed: ${target.name || target.id}`, 'error');
+    } else if (nextDeps.ready) {
+      toast('Dependencies installed — tools are ready', 'success');
+    }
+  }
+}
+
+function dependencyPromptOpen() {
+  const prompt = state.depsPrompt;
+  return Boolean(prompt && !prompt.finished && prompt.modal && prompt.modal.dialog && prompt.modal.dialog.isConnected);
+}
+
+function dependencyPromptKey(deps, missing) {
+  const list = (missing || []).map(dep => ({
+    id: dep.id,
+    required: dep.required !== false,
+    state: dep.state,
+    failed: depIsFailed(dep),
+    error: depIsFailed(dep) ? (dep.error || '') : '',
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify({
+    token: state.token || '',
+    daemon: state.daemonError || '',
+    ready: Boolean(deps && deps.ready),
+    missing: list,
+  });
+}
+
+function depsPromptCopy(deps, missing) {
+  const requiredMissing = missing.filter(dep => dep.required !== false);
+  const optionalMissing = missing.filter(dep => dep.required === false);
+  const failed = missing.filter(depIsFailed);
+  const onlyOptional = !requiredMissing.length && optionalMissing.length > 0;
+  const title = onlyOptional ? 'Install optional dependencies?' : 'Install missing dependencies?';
+  let subtitle;
+  if (onlyOptional) {
+    subtitle = 'These optional helper tools enable extra features such as iPhone support. PhoneGlide works without them; it can download and install them into your user profile — no administrator rights required.';
+  } else if (optionalMissing.length) {
+    subtitle = 'PhoneGlide needs the required helper tools below. Optional tools are marked Optional. It can download and install them automatically into your user profile — no administrator rights required.';
+  } else {
+    subtitle = 'PhoneGlide needs a few helper tools on this PC. It can download and install them automatically into your user profile — no administrator rights required.';
+  }
+  if (failed.length) subtitle += ' A previous install attempt failed; review the error details and retry.';
+  return { title, subtitle, onlyOptional, requiredMissing, optionalMissing, failed };
+}
+
+function buildDepsPromptRows(missing) {
+  return missing.map(dep => {
+    const model = dependencyRowModel(dep);
+    const optional = dep.required === false;
+    const iconNode = model.failed ? h('span', { class: 'deps-prompt-icon' }, icon('alert'))
+      : model.busy ? h('span', { class: 'deps-prompt-icon' }, spinner())
+      : h('span', { class: 'deps-prompt-icon' }, icon('download'));
+    const statusText = model.busy
+      ? `${model.stateLabel}${!model.indeterminate ? ' · ' + Math.round(model.pct) + '%' : ''}${model.extraMsg ? ' — ' + model.extraMsg : ''}`
+      : '';
+    return h('div', {
+      class: `deps-prompt-row${optional ? ' is-optional' : ''}${model.failed ? ' is-error' : ''}`,
+      dataset: { depId: dep.id },
+    },
+      iconNode,
+      h('div', { class: 'deps-prompt-body' },
+        h('div', { class: 'deps-prompt-name-row' },
+          h('span', { class: 'deps-prompt-name' }, dep.name || dep.id),
+          optional ? h('span', { class: 'dep-badge optional' }, 'Optional') : null
+        ),
+        dep.description ? h('div', { class: 'deps-prompt-desc' }, dep.description) : null,
+        model.failed && dep.error ? h('div', { class: 'deps-prompt-error', role: 'alert' }, dep.error) : null,
+        statusText ? h('div', { class: 'deps-prompt-status' }, statusText) : null
+      )
+    );
+  });
+}
+
+function updateDepsPrompt(prompt, deps) {
+  if (!prompt || prompt.finished || !prompt.modal || !prompt.modal.dialog) return;
+  const dialog = prompt.modal.dialog;
+  if (!dialog.isConnected) {
+    if (state.depsPrompt === prompt) state.depsPrompt = null;
+    return;
+  }
+  const missing = dependenciesMissing(deps);
+  if (!missing.length) {
+    const stack = state.modalStack;
+    const top = stack.length ? stack[stack.length - 1] : null;
+    if (!top || !top.overlay || !top.overlay.contains(dialog)) return;
+    prompt.finished = true;
+    if (state.depsPrompt === prompt) state.depsPrompt = null;
+    try { prompt.modal.close(); } catch (_) { /* ignore */ }
+    return;
+  }
+  const copy = depsPromptCopy(deps, missing);
+  const titleEl = dialog.querySelector('.modal-title');
+  if (titleEl) titleEl.textContent = copy.title;
+  const subEl = dialog.querySelector('.modal-sub');
+  if (subEl) subEl.textContent = copy.subtitle;
+  if (prompt.listEl && prompt.listEl.isConnected) {
+    prompt.listEl.replaceChildren(...buildDepsPromptRows(missing));
+  }
+  if (prompt.installBtn) prompt.installBtn.disabled = dependenciesInstalling(deps);
+  if (prompt.installLabel) {
+    prompt.installLabel.textContent = copy.onlyOptional
+      ? 'Install optional'
+      : (copy.failed.length ? 'Retry install' : 'Install automatically');
+  }
+}
+
+function promptInstallDependencies() {
+  const deps = state.data && state.data.dependencies;
+  if (!deps || state.panel) return;
+  const active = state.depsPrompt;
+  if (active && !active.finished && active.modal && active.modal.dialog && active.modal.dialog.isConnected) {
+    updateDepsPrompt(active, deps);
+    return;
+  }
+  if (state.modalStack.length || cmdkCleanup || inAppOverlayCleanup) return;
+  const missing = dependenciesMissing(deps);
+  if (!missing.length || dependenciesInstalling(deps)) return;
+  const key = dependencyPromptKey(deps, missing);
+  if (state.depsDismissedKey === key) return;
+
+  const copy = depsPromptCopy(deps, missing);
+  const prompt = {
+    modal: null,
+    listEl: null,
+    installBtn: null,
+    installLabel: null,
+    finished: false,
+  };
+  const closeFor = (action) => {
+    if (prompt.finished) return;
+    prompt.finished = true;
+    if (state.depsPrompt === prompt) state.depsPrompt = null;
+    if (action === 'install') {
+      closeModal();
+      installDependencies();
+      return;
+    }
+    const curDeps = state.data && state.data.dependencies;
+    state.depsDismissedKey = dependencyPromptKey(curDeps, dependenciesMissing(curDeps));
+    closeModal();
+  };
+
+  const notNow = h('button', {
+    type: 'button', class: 'btn btn-paper',
+    onclick: () => closeFor('dismiss'),
+  }, h('span', null, 'Not now'));
+  const installLabel = h('span', null, copy.onlyOptional
+    ? 'Install optional'
+    : (copy.failed.length ? 'Retry install' : 'Install automatically'));
+  const install = h('button', {
+    type: 'button', class: 'btn btn-coral',
+    disabled: dependenciesInstalling(deps),
+    onclick: () => closeFor('install'),
+  }, icon('download'), installLabel);
+  const listEl = h('div', { class: 'deps-prompt-list' }, ...buildDepsPromptRows(missing));
+
+  const modal = openModal({
+    title: copy.title,
+    subtitle: copy.subtitle,
+    className: 'deps-prompt-modal',
+    onClose: () => {
+      if (!prompt.finished) {
+        prompt.finished = true;
+        const curDeps = state.data && state.data.dependencies;
+        state.depsDismissedKey = dependencyPromptKey(curDeps, dependenciesMissing(curDeps));
+      }
+      if (state.depsPrompt === prompt) state.depsPrompt = null;
+    },
+  });
+  if (!modal) {
+    if (state.depsPrompt === prompt) state.depsPrompt = null;
+    return;
+  }
+  prompt.modal = modal;
+  prompt.listEl = listEl;
+  prompt.installBtn = install;
+  prompt.installLabel = installLabel;
+  state.depsPrompt = prompt;
+
+  modal.bodyEl.replaceChildren(
+    h('div', { class: 'deps-prompt' },
+      listEl,
+      h('div', { class: 'modal-hint' },
+        icon('info'),
+        h('span', null, deps.managedDir
+          ? `Downloads official builds over HTTPS and installs them into ${deps.managedDir}. You can keep using PhoneGlide while they install.`
+          : 'Downloads official builds over HTTPS and installs them into your user profile. You can keep using PhoneGlide while they install.')
+      ),
+      h('div', { class: 'confirm-actions deps-prompt-actions' }, notNow, install)
+    )
+  );
+  setTimeout(() => {
+    if (prompt.finished || !modal.dialog || !modal.dialog.isConnected) return;
+    try { notNow.focus(); } catch (_) { /* ignore */ }
+  }, 0);
+}
+
 async function refreshAfterMutation() {
   try {
     await refreshState();
   } catch (e) {
     if (e && e.status !== 401) {
-      state.daemonError = e.message || 'Refresh failed.';
+      const message = e.message || 'Refresh failed.';
+      if (state.daemonError !== message) {
+        state.daemonError = message;
+        state.depsDismissedKey = '';
+      }
       renderMain();
     }
   }
@@ -1159,11 +1680,15 @@ async function forceRefresh(showToast) {
   let result = null;
   const seq = ++state.stateSeq;
   let applied = false;
+  const prevDeps = state.data && state.data.dependencies;
+  const hadError = Boolean(state.daemonError);
   try {
-    const data = normalizeState(await api('/api/refresh', { method: 'POST' }));
+    const data = normalizeState(await api('/api/refresh', { method: 'POST', timeout: 30000 }));
     if (seq === state.stateSeq) {
       state.data = data;
       state.daemonError = '';
+      if (hadError) state.depsDismissedKey = '';
+      noteDependencyTransitions(prevDeps, data.dependencies);
       result = data;
       applied = true;
     }
@@ -1171,11 +1696,16 @@ async function forceRefresh(showToast) {
   } catch (e) {
     if (e && e.status !== 401) {
       if (showToast) toast(`Refresh failed: ${e.message}`, 'error');
-      if (!state.data) state.daemonError = e.message || 'Refresh failed.';
+      const message = e.message || 'Refresh failed.';
+      if (!state.data && state.daemonError !== message) {
+        state.daemonError = message;
+        state.depsDismissedKey = '';
+      }
     }
   } finally {
     pending.refresh = false;
     if (state.token && !['apps', 'files', 'device'].includes(state.panel)) renderMain();
+    if (state.token) promptInstallDependencies();
   }
   return result;
 }
@@ -1276,6 +1806,27 @@ function replaceNodePreservingFocus(oldNode, newNode) {
   if (hadFocus && info) restoreFocus(newNode, info);
 }
 
+function dependencySidebarSignature(deps) {
+  if (!deps) return null;
+  return {
+    managedDir: deps.managedDir,
+    installing: deps.installing,
+    ready: deps.ready,
+    items: (deps.items || []).map(dep => ({
+      id: dep.id,
+      name: dep.name,
+      description: dep.description,
+      required: dep.required,
+      installed: dep.installed,
+      managed: dep.managed,
+      version: dep.version,
+      path: dep.path,
+      state: dep.state,
+      error: dep.error,
+    })),
+  };
+}
+
 function sidebarSignature(devices, selected) {
   const data = state.data || {};
   return JSON.stringify({
@@ -1283,18 +1834,23 @@ function sidebarSignature(devices, selected) {
     selected: selected ? selected.id : null,
     mdns: data.discovery,
     tools: data.tools,
+    dependencies: dependencySidebarSignature(data.dependencies),
     platform: data.platform,
     version: data.version,
     theme: themeFamily(),
     refresh: pending.refresh,
     connect: pending.connect,
+    deps: pending.deps,
   });
 }
 
 function updateSidebar(frame, devices, selected) {
   const old = frame.querySelector('.sidebar');
   const sig = sidebarSignature(devices, selected);
-  if (old && old.dataset.sig === sig) return;
+  if (old && old.dataset.sig === sig) {
+    patchSidebarDependencies(old, state.data && state.data.dependencies);
+    return;
+  }
   const next = buildSidebar(devices, selected);
   next.dataset.sig = sig;
   if (old) {
@@ -1317,7 +1873,13 @@ function updateSidebar(frame, devices, selected) {
 function syncMainRegions(main, selected, devices, sessions, data) {
   const theme = themeFamily();
   const desired = [];
-  const topSig = JSON.stringify([selected ? selected.id : null, state.daemonError, data.version, data.platform, theme]);
+  const depsSummary = dependenciesSummary(data.dependencies);
+  const depsSummarySig = depsSummary ? {
+    kind: depsSummary.kind,
+    text: depsSummary.text,
+    installing: depsSummary.installing,
+  } : null;
+  const topSig = JSON.stringify([selected ? selected.id : null, state.daemonError, data.version, data.platform, theme, depsSummarySig]);
   desired.push({
     name: 'top', sig: topSig,
     build: () => { const n = buildMainTop(selected, data); n.dataset.slot = 'top'; return n; },
@@ -1462,6 +2024,7 @@ function renderMain() {
   updateSidebar(frame, devices, selected);
   const main = frame.querySelector('.main');
   syncMainRegions(main, selected, devices, sessions, data);
+  patchTopDependencySummary(data.dependencies);
   syncBatteryUi(devices, selected);
   hydrateDevicePreview(selected);
   if (created || state.resetScroll) main.scrollTop = 0;
@@ -1502,6 +2065,60 @@ function restoreFocus(root, info) {
   if (target && typeof target.focus === 'function' && !target.disabled) {
     try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) { /* ignore */ } }
   }
+}
+
+function endpointHostClient(value) {
+  let text = String(value || '').trim();
+  if (!text) return '';
+  if (text.startsWith('[')) {
+    const end = text.indexOf(']');
+    if (end > 0) return text.slice(1, end).toLowerCase();
+  }
+  const idx = text.lastIndexOf(':');
+  if (idx > 0 && text.indexOf(':') === idx) text = text.slice(0, idx);
+  return text.toLowerCase();
+}
+
+function rememberedRecords(data) {
+  const source = (data && Array.isArray(data.rememberedDevices)) ? data.rememberedDevices : [];
+  const list = source.slice();
+  const saved = (data && Array.isArray(data.savedEndpoints)) ? data.savedEndpoints : [];
+  for (const ep of saved) {
+    if (!ep) continue;
+    if (list.some(rec => rec.address === ep || (rec.driver === 'android' && rec.host && rec.host === endpointHostClient(ep)))) continue;
+    list.push({
+      driver: 'android',
+      id: 'android:' + endpointHostClient(ep),
+      name: '',
+      serial: '',
+      host: endpointHostClient(ep),
+      address: String(ep),
+      lastSeen: '',
+    });
+  }
+  return list;
+}
+
+function rememberedMatchesDevice(rec, devices) {
+  if (!rec) return false;
+  for (const d of devices || []) {
+    if (!d) continue;
+    if (rec.driver === 'ios' && (d.id === rec.id || (rec.serial && d.serial === rec.serial))) return true;
+    if (rec.address && (d.address === rec.address || d.serial === rec.address)) return true;
+    if (rec.host && d.driver === 'android' && d.transport === 'wifi' && endpointHostClient(d.address || d.serial) === rec.host) return true;
+  }
+  return false;
+}
+
+function rememberedLabel(rec) {
+  return rec.name || rec.host || rec.address || rec.serial || rec.id || 'Remembered device';
+}
+
+function rememberedSubtitle(rec) {
+  if (rec.driver === 'ios') {
+    return ['iPhone Wi-Fi', rec.address || rec.serial || ''].filter(Boolean).join(' · ');
+  }
+  return ['Android wireless', rec.address || rec.host || ''].filter(Boolean).join(' · ');
 }
 
 function buildSidebar(devices, selected) {
@@ -1570,31 +2187,38 @@ function buildSidebar(devices, selected) {
   }
 
   let remembered = null;
-  const savedEndpoints = Array.isArray(data.savedEndpoints) ? data.savedEndpoints : [];
-  const onlineAddr = new Set();
-  for (const d of devices) {
-    if (d && typeof d.address === 'string' && d.address) onlineAddr.add(d.address);
-    if (d && typeof d.serial === 'string' && d.serial) onlineAddr.add(d.serial);
-  }
-  const savedOffline = savedEndpoints.filter(ep => !onlineAddr.has(ep));
-  if (savedOffline.length) {
+  const rememberedOffline = rememberedRecords(data).filter(rec => !rememberedMatchesDevice(rec, devices));
+  if (rememberedOffline.length) {
     remembered = [
       h('div', { class: 'side-section-title' },
         h('span', null, 'Remembered'),
-        h('span', { class: 'count-sticker' }, `${savedOffline.length} saved`)
+        h('span', { class: 'count-sticker' }, `${rememberedOffline.length} saved`)
       ),
-      h('div', { class: 'nearby-list remembered-list' }, savedOffline.slice(0, 6).map(ep => {
-        const host = String(ep).split(':')[0] || String(ep);
+      h('div', { class: 'nearby-list remembered-list' }, rememberedOffline.slice(0, 8).map(rec => {
+        const label = rememberedLabel(rec);
+        const key = rec.id || rec.address || label;
+        const forgetBusy = pending.forgets.has(key);
         return h('div', { class: 'nearby-item' },
           h('div', { class: 'nearby-info' },
-            h('div', { class: 'nearby-name', title: String(ep) }, host),
-            h('div', { class: 'nearby-addr' }, String(ep))
+            h('div', { class: 'nearby-name', title: label }, label),
+            h('div', { class: 'nearby-addr' }, rememberedSubtitle(rec))
           ),
-          h('button', {
-            type: 'button', class: 'btn btn-paper btn-xs', disabled: pending.connect,
-            title: `Reconnect to ${ep}`,
-            onclick: (e) => connectAddress(String(ep), e.currentTarget),
-          }, icon('refresh'), h('span', null, 'Reconnect'))
+          h('div', { class: 'remembered-actions' },
+            h('button', {
+              type: 'button', class: 'btn btn-paper btn-xs', disabled: pending.connect,
+              title: rec.address ? `Reconnect to ${rec.address}` : 'Reconnect from the network scan',
+              onclick: () => {
+                if (rec.address) connectAddress(rec.address);
+                else forceRefresh(true);
+              },
+            }, icon('refresh'), h('span', null, 'Reconnect')),
+            h('button', {
+              type: 'button', class: 'btn btn-paper btn-xs', disabled: forgetBusy,
+              title: `Forget ${label}`,
+              'aria-label': `Forget ${label}`,
+              onclick: () => forgetRemembered(rec),
+            }, forgetBusy ? spinner() : icon('trash'), h('span', null, 'Forget'))
+          )
         );
       }))
     ];
@@ -1608,25 +2232,42 @@ function buildSidebar(devices, selected) {
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
   });
   const scrcpyVersion = typeof tools.scrcpy_version === 'string' ? tools.scrcpy_version.split(/\s+/).slice(0, 2).join(' ') : '';
-  const missingTools = toolKeys.filter(k => !tools[k]);
+  const missingTools = toolKeys.filter(k => REQUIRED_TOOLS.has(k) && !tools[k]);
+  const optionalMissing = toolKeys.filter(k => !REQUIRED_TOOLS.has(k) && !tools[k]);
   const metaBits = [data.platform, data.version ? 'v' + data.version : ''].filter(Boolean).join(' · ');
-  const toolSummary = h('div', { class: 'tool-summary', title: missingTools.length ? `Missing: ${missingTools.map(k => TOOL_LABELS[k] || k).join(', ')}` : '' },
-    missingTools.length ? `${missingTools.length} tool${missingTools.length === 1 ? '' : 's'} missing` : 'All tools ready');
-  const toolsCard = h('details', { class: 'side-card tools-card' },
+  const deps = data.dependencies || null;
+  const depsSummary = dependenciesSummary(deps);
+  const depsPanel = buildDependenciesPanel(deps);
+  const depsBusy = dependenciesInstalling(deps);
+  const depsMissing = dependenciesMissing(deps);
+  const depsError = depsMissing.some(dep => depIsFailed(dep));
+  const toolsCardMeta = depsSummary ? depsSummary.text : (missingTools.length ? `${missingTools.length} missing` : (metaBits || 'Ready'));
+  const optionalNote = optionalMissing.length ? `Optional: ${optionalMissing.map(k => TOOL_LABELS[k] || k).join(', ')}` : '';
+  const toolSummary = h('div', {
+    class: 'tool-summary',
+    title: depsSummary && depsSummary.detail ? depsSummary.detail : (missingTools.length ? `Missing: ${missingTools.map(k => TOOL_LABELS[k] || k).join(', ')}` : optionalNote),
+  }, depsBusy ? (deps && deps.ready && depsMissing.length ? 'Installing optional tools…' : 'Installing missing tools automatically…')
+    : depsError ? 'Dependency setup needs attention'
+    : depsSummary ? depsSummary.text
+    : (missingTools.length ? `${missingTools.length} tool${missingTools.length === 1 ? '' : 's'} missing` : 'Core tools ready'));
+  const toolsCard = h('details', { class: 'side-card tools-card', open: Boolean(deps && (!deps.ready || depsBusy || depsError)) },
     h('summary', { class: 'side-card-head' },
       h('span', { class: 'side-card-title' }, h('span', { class: 'icon-block yellow' }, icon('tools')), h('span', null, copy('System status', 'Toolbox'))),
-      h('span', { class: 'side-card-meta' }, missingTools.length ? `${missingTools.length} missing` : (metaBits || 'Ready'))
+      h('span', { class: 'side-card-meta' }, toolsCardMeta)
     ),
     toolSummary,
+    depsPanel,
     toolKeys.length
       ? h('div', { class: 'tool-grid' }, toolKeys.map(k => {
         const ok = Boolean(tools[k]);
+        const required = REQUIRED_TOOLS.has(k);
         const name = TOOL_LABELS[k] || k;
-        const tip = `${name}: ${ok ? 'ready' : 'missing from PATH'}${k === 'scrcpy' && scrcpyVersion ? ' · ' + scrcpyVersion : ''}`;
+        const tip = `${name}: ${ok ? 'ready' : (required ? 'missing' : 'optional')}${k === 'scrcpy' && scrcpyVersion ? ' · ' + scrcpyVersion : ''}`;
+        const cls = ok ? 'ok' : (required ? 'missing' : 'optional');
         return h('span', {
-          class: `tool-chip ${ok ? 'ok' : 'missing'}`,
+          class: `tool-chip ${cls}`,
           title: tip,
-        }, h('span', { class: 'tool-mark' }, icon(ok ? 'check' : 'x')), h('span', null, name));
+        }, h('span', { class: 'tool-mark' }, icon(ok ? 'check' : (required ? 'x' : 'dot'))), h('span', null, name));
       }))
       : h('div', { class: 'side-card-text' }, 'No tool status reported.')
   );
@@ -1692,12 +2333,22 @@ function buildDeviceItem(dev, selected) {
 }
 
 function buildMainTop(selected, data) {
+  const depsSummary = dependenciesSummary(data.dependencies);
   return h('header', { class: 'main-top' },
     h('div', { class: 'main-top-title' }, icon('bolt'), h('span', null, selected ? copy('Device', 'Departures board') : copy('Devices', 'Welcome aboard'))),
     h('div', { class: 'main-top-meta' },
       state.daemonError
         ? h('span', { class: 'daemon-pill err' }, icon('alert'), h('span', null, 'Daemon unreachable'))
         : h('span', { class: 'daemon-pill ok' }, h('span', { class: 'dot' }), h('span', null, `Daemon online${data.version ? ' · v' + data.version : ''}`)),
+      depsSummary
+        ? h('span', {
+          class: `daemon-pill ${depsSummary.kind === 'err' ? 'err' : 'warn'}`,
+          dataset: { depsSummary: '1' },
+          title: depsSummary.detail || depsSummary.text,
+        },
+          depsSummary.installing ? spinner() : icon(depsSummary.kind === 'err' ? 'alert' : 'download'),
+          h('span', null, depsSummary.text))
+        : null,
       data.platform ? h('span', { class: 'meta-text' }, data.platform) : null,
       h('button', {
         type: 'button', class: 'cmdk-trigger', title: 'Open the command palette (Ctrl/⌘ K)',
@@ -2258,10 +2909,36 @@ async function stopSession(s) {
   }
 }
 
+async function forgetRemembered(rec) {
+  const label = rememberedLabel(rec);
+  const key = rec.id || rec.address || label;
+  const ok = await confirmAction({
+    title: `Forget ${label}?`,
+    message: 'This removes the saved device from PhoneGlide. If it is connected over Android wireless ADB, it will be disconnected too. Open mirror windows are not closed automatically.',
+    confirmLabel: 'Forget',
+    danger: true,
+  });
+  if (!ok) return false;
+  pending.forgets.add(key);
+  renderMain();
+  let removed = false;
+  try {
+    await api('/api/remembered', { method: 'DELETE', body: { id: rec.id || '', address: rec.address || '' } });
+    toast(`Forgot ${label}`, 'success');
+    removed = true;
+  } catch (e) {
+    if (e && e.status !== 401) toast(`Forget failed: ${e.message}`, 'error');
+  } finally {
+    pending.forgets.delete(key);
+    await refreshAfterMutation();
+  }
+  return removed;
+}
+
 async function disconnectDevice(dev) {
   const ok = await confirmAction({
     title: `Disconnect ${deviceName(dev)}?`,
-    message: 'Open mirror windows are not closed automatically. You can reconnect later from Add device or Refresh.',
+    message: 'Open mirror windows are not closed automatically. This also removes the saved wireless device so it will not reconnect automatically.',
     confirmLabel: 'Disconnect',
     danger: true,
   });
@@ -2818,8 +3495,8 @@ function openWirelessModal(initialTab, prefillAddress) {
           resetButton(submit, 'link', 'Pair device');
           if (ex && ex.status === 401) return;
           if (ex && ex.data && ex.data.paired) {
-            err.textContent = `${ex.data.error || 'Paired, but automatic connect failed.'} — open Direct connect and enter the phone’s current Wireless debugging IP:port.`;
-            toast('Paired, but not connected yet', 'error');
+            err.textContent = `${ex.data.error || 'Paired, but automatic connect failed.'} — the phone is saved under Remembered. Open Direct connect and enter its current Wireless debugging IP:port, or press Refresh once it is advertised.`;
+            toast('Paired and saved, but not connected yet', 'error');
             await forceRefresh(false);
             return;
           }
@@ -2926,21 +3603,36 @@ function openWirelessModal(initialTab, prefillAddress) {
       suggestions = h('div', { class: 'modal-hint warn' }, icon('alert'), h('span', null, `mDNS discovery: ${mdnsError}`));
     }
 
-    const saved = (state.data && Array.isArray(state.data.savedEndpoints)) ? state.data.savedEndpoints : [];
+    const rememberedList = rememberedRecords(state.data);
     let remembered = null;
-    if (saved.length) {
+    if (rememberedList.length) {
       remembered = h('div', { class: 'suggestion-box remembered-box' },
         h('div', { class: 'suggestion-title' }, 'Remembered devices'),
-        ...saved.slice(0, 8).map(ep => h('div', { class: 'suggestion-row' },
-          h('div', { class: 'suggestion-info' },
-            h('div', { class: 'suggestion-name' }, String(ep)),
-            h('div', { class: 'suggestion-addr' }, 'Saved wireless address · reconnects automatically when reachable')
-          ),
-          h('button', {
-            type: 'button', class: 'btn btn-paper btn-xs',
-            onclick: () => { address.value = String(ep); address.focus(); },
-          }, h('span', null, 'Use'))
-        ))
+        ...rememberedList.slice(0, 8).map(rec => {
+          const label = rememberedLabel(rec);
+          const key = rec.id || rec.address || label;
+          return h('div', { class: 'suggestion-row' },
+            h('div', { class: 'suggestion-info' },
+              h('div', { class: 'suggestion-name' }, label),
+              h('div', { class: 'suggestion-addr' }, `${rememberedSubtitle(rec)} · saved until you forget it`)
+            ),
+            h('div', { class: 'remembered-actions' },
+              rec.driver === 'android' && rec.address ? h('button', {
+                type: 'button', class: 'btn btn-paper btn-xs',
+                onclick: () => { address.value = String(rec.address); address.focus(); },
+              }, h('span', null, 'Use')) : null,
+              h('button', {
+                type: 'button', class: 'btn btn-paper btn-xs',
+                disabled: pending.forgets.has(key),
+                title: `Forget ${label}`,
+                onclick: async () => {
+                  const removed = await forgetRemembered(rec);
+                  if (removed && !closed) renderDirectForm();
+                },
+              }, pending.forgets.has(key) ? spinner() : icon('trash'), h('span', null, 'Forget'))
+            )
+          );
+        })
       );
     }
 
@@ -4044,24 +4736,28 @@ function setupFilesPanel() {
     ui.uploading = { total: files.length, done: 0, name: files[0].name };
     updateToolbar();
     renderList();
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      ui.uploading = { total: files.length, done: i, name: file.name };
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        ui.uploading = { total: files.length, done: i, name: file.name };
+        updateToolbar();
+        try {
+          await api(`/api/devices/${encodeURIComponent(deviceId)}/files?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, timeout: 0 });
+          uploaded++;
+        } catch (e) {
+          if (e && e.status === 401) return;
+          failed++;
+          toast(`Upload failed for ${file.name}: ${(e && e.message) || 'unknown error'}`, 'error');
+        }
+      }
+    } finally {
+      ui.uploading = null;
       updateToolbar();
-      try {
-        await api(`/api/devices/${encodeURIComponent(deviceId)}/files?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`, { method: 'PUT', body: file });
-        uploaded++;
-      } catch (e) {
-        if (e && e.status === 401) { ui.uploading = null; return; }
-        failed++;
-        toast(`Upload failed for ${file.name}: ${(e && e.message) || 'unknown error'}`, 'error');
+      if (state.token) {
+        if (uploaded > 0) toast(`Uploaded ${uploaded} file${uploaded === 1 ? '' : 's'} to ${dir}`, 'success');
+        await loadDir(ui.path || dir, false);
       }
     }
-    ui.uploading = null;
-    if (!state.token) return;
-    if (uploaded > 0) toast(`Uploaded ${uploaded} file${uploaded === 1 ? '' : 's'} to ${dir}`, 'success');
-    updateToolbar();
-    await loadDir(ui.path || dir, false);
   });
 
   function renderList() {
@@ -4133,15 +4829,33 @@ function setupFilesPanel() {
             h('span', { class: 'file-sub' }, subParts.join(' · ') || 'File')
           )
         );
-      const downloadHref = `/api/devices/${encodeURIComponent(deviceId)}/files/download?path=${encodeURIComponent(entry.path)}&token=${encodeURIComponent(state.token)}`;
+      const downloadUrl = `/api/devices/${encodeURIComponent(deviceId)}/files/download?path=${encodeURIComponent(entry.path)}`;
+      const downloadEntry = async () => {
+        try {
+          const res = await fetch(downloadUrl, { headers: state.token ? { 'X-PhoneGlide-Token': state.token } : {}, cache: 'no-store' });
+          if (res.status === 401) { handleUnauthorized(); return; }
+          if (!res.ok) throw new Error(`Download failed (${res.status})`);
+          const blobUrl = URL.createObjectURL(await res.blob());
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = entry.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        } catch (e) {
+          toast(`Download failed for ${entry.name}: ${(e && e.message) || 'unknown error'}`, 'error');
+        }
+      };
       return h('div', { class: `file-row${isDir ? ' is-dir' : ''}` },
         mainNode,
         h('div', { class: 'file-actions' },
           isDir
             ? null
-            : h('a', {
-              class: 'icon-btn', href: downloadHref, download: entry.name,
+            : h('button', {
+              type: 'button', class: 'icon-btn',
               title: `Download ${entry.name}`, 'aria-label': `Download ${entry.name}`,
+              onclick: downloadEntry,
             }, icon('download')),
           h('button', {
             type: 'button', class: 'icon-btn danger',

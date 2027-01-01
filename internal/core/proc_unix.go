@@ -17,13 +17,22 @@ func configureProcessGroup(cmd *exec.Cmd) {
 		if cmd.Process == nil {
 			return nil
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		pid := cmd.Process.Pid
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		time.AfterFunc(1500*time.Millisecond, func() {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		})
+		return nil
 	}
-	cmd.WaitDelay = 2 * time.Second
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = 4 * time.Second
+	}
 }
 
 func forceKillCommand(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if cmd == nil || cmd.Process == nil {
+		return
 	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Process.Kill()
 }

@@ -314,6 +314,22 @@
       flex: none;
     }
     canvas:focus, canvas:focus-visible { outline: none; }
+    .key-capture {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      opacity: 0;
+      pointer-events: none;
+      color: transparent;
+      background: transparent;
+      caret-color: transparent;
+      font-size: 16px;
+    }
     .overlay {
       position: absolute;
       inset: 8px;
@@ -338,6 +354,17 @@
     @keyframes spin { to { transform: rotate(360deg); } }
     .overlay-title { font-family: var(--head); font-size: 15px; font-weight: 600; line-height: 1.3; letter-spacing: -0.02em; }
     .overlay-text { font-size: 12px; color: rgba(255, 255, 255, 0.72); max-width: 300px; line-height: 1.5; }
+    .overlay-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .overlay-actions[hidden], .overlay-actions button[hidden] { display: none; }
+    .overlay-btn {
+      height: 32px; padding: 0 12px;
+      border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 9px;
+      background: rgba(255, 255, 255, 0.1); color: #fff;
+      font-weight: 500; font-size: 12px;
+    }
+    .overlay-btn:hover { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.34); }
+    .overlay-btn-primary { background: var(--volt); border-color: transparent; color: var(--volt-ink); font-weight: 600; }
+    .overlay-btn-primary:hover { background: var(--volt); border-color: transparent; }
     .hint {
       position: fixed; left: 50%; bottom: max(10px, env(safe-area-inset-bottom)); transform: translateX(-50%);
       padding: 5px 11px; border-radius: 999px;
@@ -418,10 +445,15 @@
   <main class="stage" id="stage">
     <div class="frame" id="frame">
       <canvas id="screen" width="360" height="780" tabindex="0" aria-label="iPhone screen. Click to tap, drag to swipe, type to use the keyboard."></canvas>
-      <div class="overlay show" id="overlay" aria-hidden="false">
+      <input type="text" id="key-capture" class="key-capture" tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text" aria-label="Keyboard input for iPhone">
+      <div class="overlay show" id="overlay" role="status" aria-live="polite" aria-atomic="true" aria-busy="true" aria-hidden="false">
         <div class="spinner" id="overlay-spinner" aria-hidden="true"></div>
         <div class="overlay-title" id="overlay-title">Connecting to iPhone…</div>
         <div class="overlay-text" id="overlay-text">Starting the server-side video decoder and mirror stream.</div>
+        <div class="overlay-actions" id="overlay-actions" hidden>
+          <button type="button" class="overlay-btn overlay-btn-primary" id="overlay-reconnect">Reconnect</button>
+          <button type="button" class="overlay-btn" id="overlay-close">Close</button>
+        </div>
       </div>
     </div>
   </main>

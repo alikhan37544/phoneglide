@@ -9,6 +9,7 @@ DAEMON_BIN="${3:?daemon binary required}"
 ICON="${4:?icon required}"
 OUTDIR="${5:-dist}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -17,6 +18,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$DESKTOP_BIN" "$APP/Contents/MacOS/PhoneGlide"
 install -m 755 "$DAEMON_BIN" "$APP/Contents/MacOS/phoneglide-daemon"
 install -m 644 "$ICON" "$APP/Contents/Resources/icon.icns"
+if [ -f "$SCRIPT_DIR/README.txt" ]; then
+  install -m 644 "$SCRIPT_DIR/README.txt" "$APP/Contents/Resources/README.txt"
+fi
+if [ -f "$REPO_ROOT/LICENSE" ]; then
+  install -m 644 "$REPO_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
+fi
 sed "s|__VERSION__|$VERSION|g" "$SCRIPT_DIR/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

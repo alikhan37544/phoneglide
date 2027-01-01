@@ -22,6 +22,12 @@ import (
 	"github.com/coder/websocket"
 )
 
+// maxConcurrentViewerStreams bounds the number of simultaneous iOS viewer
+// WebSocket streams across all sessions. Each stream keeps a VNC connection,
+// a frame reader, and JPEG encoders busy, so unbounded upgrades can exhaust
+// memory and CPU even after authentication.
+const maxConcurrentViewerStreams = 4
+
 type iosStreamControl struct {
 	mu          sync.Mutex
 	profile     string
@@ -81,6 +87,33 @@ func (c *iosStreamControl) snapshot() (params stream.Params, profile string, vie
 	return params, c.profile, c.viewport, c.kbps
 }
 
+func (s *Server) acquireViewerSlot() bool {
+	if s.viewerSlots == nil {
+		return true
+	}
+	select {
+	case s.viewerSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) releaseViewerSlot() {
+	if s.viewerSlots == nil {
+		return
+	}
+	select {
+	case <-s.viewerSlots:
+	default:
+	}
+}
+
+func isNetworkTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // serveIOSViewer streams JPEG frames from the loopback VNC server over a
 // WebSocket. Frames are scaled and JPEG-encoded server-side according to the
 // selected quality profile and measured link bandwidth. A single-slot writer
@@ -96,19 +129,34 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("session is not a running native iOS viewer"))
 		return
 	}
-	client, err := vnc.Dial(r.Context(), net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", sess.Port)))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err)
+	if err := s.validateOrigin(r, false); err != nil {
+		writeError(w, http.StatusForbidden, err)
 		return
 	}
-	defer client.Close()
+	// Reserve a viewer slot before upgrading so excess clients get a clean 429
+	// JSON response instead of an opened-then-closed WebSocket.
+	if !s.acquireViewerSlot() {
+		writeError(w, http.StatusTooManyRequests, errors.New("too many concurrent iOS viewer streams"))
+		return
+	}
+	defer s.releaseViewerSlot()
 
+	// Validate the WebSocket upgrade and Origin (coder/websocket enforces
+	// same-origin unless explicitly configured otherwise) before touching the
+	// loopback VNC server. Rejected upgrades must not dial VNC.
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(1 << 20)
+
+	client, err := vnc.Dial(r.Context(), net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", sess.Port)))
+	if err != nil {
+		_ = conn.Close(websocket.StatusInternalError, "cannot connect to iOS viewer")
+		return
+	}
+	defer client.Close()
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -232,6 +280,18 @@ func (s *Server) serveIOSViewer(w http.ResponseWriter, r *http.Request) {
 	for {
 		width, height, rgba, err := client.ReadFrame()
 		if err != nil {
+			// vnc.ReadFrame applies a 20s read deadline per frame. A static
+			// phone screen can legitimately produce no updates for longer than
+			// that; treat an idle timeout as non-fatal and keep the stream open
+			// (a desynchronized mid-frame timeout will fail on the next read).
+			if isNetworkTimeout(err) {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					continue
+				}
+			}
 			return
 		}
 		params, profile, viewport, kbps := ctrl.snapshot()

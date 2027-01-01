@@ -6,12 +6,16 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"os"
+	"fmt"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf16"
+
+	"github.com/alikhan37544/phoneglide/internal/fileutil"
+	"github.com/alikhan37544/phoneglide/internal/winproc"
 )
 
 // Minimal Android binary XML + resources.arsc reader used to resolve the
@@ -474,15 +478,80 @@ type labelCacheEntry struct {
 	Label string `json:"label"`
 }
 
-func labelCacheFile() string {
-	if dir := strings.TrimSpace(os.Getenv("PHONEGLIDE_CONFIG_DIR")); dir != "" {
-		return filepath.Join(dir, "android_app_labels.json")
+var (
+	labelCacheErrMu   sync.Mutex
+	labelCacheLastErr error
+	// labelCacheBlockedPaths tracks cache files whose load failed fatally (an
+	// unreadable file or a corrupt file that could not be quarantined) so a
+	// later save does not overwrite them.
+	labelCacheBlockedPaths sync.Map
+)
+
+// LabelCacheError returns the most recent app-label cache load/save error, if
+// any. Errors are also logged.
+func LabelCacheError() error {
+	labelCacheErrMu.Lock()
+	defer labelCacheErrMu.Unlock()
+	return labelCacheLastErr
+}
+
+func setLabelCacheError(err error) {
+	labelCacheErrMu.Lock()
+	labelCacheLastErr = err
+	labelCacheErrMu.Unlock()
+	if err != nil {
+		log.Printf("phoneglide: %v", err)
 	}
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
+}
+
+func labelCacheFile() string {
+	dir, err := fileutil.ConfigDirPath()
+	if err != nil || dir == "" {
 		return ""
 	}
-	return filepath.Join(base, "phoneglide", "android_app_labels.json")
+	return filepath.Join(dir, "android_app_labels.json")
+}
+
+func decodeLabelCache(data []byte) (map[string]labelCacheEntry, error) {
+	var raw map[string]labelCacheEntry
+	if err := json.Unmarshal(data, &raw); err == nil {
+		if raw == nil {
+			raw = map[string]labelCacheEntry{}
+		}
+		return raw, nil
+	} else {
+		return salvageLabelCache(data), err
+	}
+}
+
+// salvageLabelCache recovers complete package entries from a truncated JSON
+// object so good labels survive alongside the quarantined original.
+func salvageLabelCache(data []byte) map[string]labelCacheEntry {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil
+	}
+	out := map[string]labelCacheEntry{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			break
+		}
+		var entry labelCacheEntry
+		if err := dec.Decode(&entry); err != nil {
+			break
+		}
+		out[key] = entry
+	}
+	return out
 }
 
 func (d *Driver) loadLabelCache() {
@@ -490,12 +559,32 @@ func (d *Driver) loadLabelCache() {
 	if path == "" {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, found, err := fileutil.ReadFile(path)
 	if err != nil {
+		loadErr := fmt.Errorf("read app label cache %s: %w", path, err)
+		setLabelCacheError(loadErr)
+		labelCacheBlockedPaths.Store(path, struct{}{})
 		return
 	}
-	var raw map[string]labelCacheEntry
-	if json.Unmarshal(data, &raw) != nil {
+	if !found {
+		labelCacheBlockedPaths.Delete(path)
+		setLabelCacheError(nil)
+		return
+	}
+	raw, parseErr := decodeLabelCache(data)
+	if parseErr != nil {
+		loadErr := fileutil.NewCorruptError(path, fmt.Errorf("decode app label cache: %w", parseErr))
+		setLabelCacheError(loadErr)
+		if fileutil.Recovered(loadErr) {
+			labelCacheBlockedPaths.Delete(path)
+		} else {
+			labelCacheBlockedPaths.Store(path, struct{}{})
+		}
+	} else {
+		labelCacheBlockedPaths.Delete(path)
+		setLabelCacheError(nil)
+	}
+	if len(raw) == 0 {
 		return
 	}
 	d.labelsMu.Lock()
@@ -515,47 +604,47 @@ func (d *Driver) saveLabelCache() {
 	if path == "" {
 		return
 	}
+	if _, blocked := labelCacheBlockedPaths.Load(path); blocked {
+		setLabelCacheError(fmt.Errorf("save app label cache %s: original file could not be read; refusing to overwrite", path))
+		return
+	}
 	d.labelsMu.Lock()
 	data, err := json.Marshal(d.labels)
 	d.labelsMu.Unlock()
 	if err != nil {
+		setLabelCacheError(fmt.Errorf("encode app label cache: %w", err))
 		return
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	data = append(data, '\n')
+	if existing, found, err := fileutil.ReadFile(path); err != nil {
+		setLabelCacheError(fmt.Errorf("save app label cache %s: refuse to overwrite unreadable file: %w", path, err))
+		return
+	} else if found {
+		if _, perr := decodeLabelCache(existing); perr != nil {
+			cerr := fileutil.NewCorruptError(path, fmt.Errorf("decode app label cache: %w", perr))
+			setLabelCacheError(cerr)
+			if !fileutil.Recovered(cerr) {
+				return
+			}
+		}
+	}
+	if err := fileutil.WriteAtomic(path, data, 0o600); err != nil {
+		setLabelCacheError(fmt.Errorf("save app label cache %s: %w", path, err))
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".app-labels-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		cleanup()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	setLabelCacheError(nil)
 }
 
 // extractApkResources pulls AndroidManifest.xml and resources.arsc from an
 // APK in a single adb exec-out call, using control-byte markers.
 func (d *Driver) extractApkResources(ctx context.Context, serial, apkPath string) ([]byte, []byte, bool) {
-	if d.ADB == "" || apkPath == "" {
+	adb := d.ADBPath()
+	if adb == "" || apkPath == "" {
 		return nil, nil, false
 	}
 	const script = `printf '\001PGM\002'; unzip -p "$1" AndroidManifest.xml 2>/dev/null; printf '\001PGR\002'; unzip -p "$1" resources.arsc 2>/dev/null; printf '\001PGE\002'`
-	cmd := exec.CommandContext(ctx, d.ADB, "-s", serial, "exec-out", "sh", "-c", script, "sh", apkPath)
+	cmd := exec.CommandContext(ctx, adb, "-s", serial, "exec-out", "sh", "-c", script, "sh", apkPath)
+	winproc.Configure(cmd, false)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {

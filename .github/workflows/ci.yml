@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+      - name: Version consistency
+        run: bash packaging/check-version.sh
       - name: Check formatting
         run: test -z "$(gofmt -l cmd internal *.go)"
       - name: Vet
@@ -20,6 +22,47 @@ jobs:
       - name: Test
         run: go test -race ./...
       - name: Build
-        run: go build ./cmd/phoneglide
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath ./cmd/phoneglide
       - name: JS syntax
-        run: node --check web/app.js
+        run: |
+          node --check web/app.js
+          node --check web/ios-viewer.js
+
+  windows:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+      - name: Version consistency
+        shell: bash
+        run: bash packaging/check-version.sh
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test
+        run: go test ./...
+      - name: Go build
+        run: go build -trimpath ./cmd/phoneglide
+      - name: JS syntax
+        shell: bash
+        run: |
+          node --check web/app.js
+          node --check web/ios-viewer.js
+      - name: Cargo test if available
+        shell: bash
+        working-directory: desktop
+        run: |
+          if command -v cargo >/dev/null 2>&1; then
+            cargo test --locked
+          else
+            echo "cargo not available; skipping cargo test"
+          fi

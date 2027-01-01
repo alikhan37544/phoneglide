@@ -13,13 +13,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alikhan37544/phoneglide/internal/fileutil"
 )
 
 // MDNSService is a service advertised over mDNS (for example by ADB wireless
@@ -35,6 +35,10 @@ type Android struct {
 	ADB    string              // binary name/path; default "adb"
 	Runner Runner              // command runner; default ExecRunner
 	Sleep  func(time.Duration) // optional sleep hook for tests; default time.Sleep
+	// NativeMDNS is an optional direct mDNS browser used when `adb mdns
+	// services` yields no usable connect service (for example on Windows hosts
+	// where ADB's mDNS listener is blocked). Nil disables the fallback.
+	NativeMDNS func(context.Context) ([]MDNSService, error)
 }
 
 func (a Android) adbBinary() string {
@@ -81,6 +85,29 @@ func (a Android) mdns(ctx context.Context) ([]MDNSService, error) {
 // DiscoverMDNS lists services advertised through `adb mdns services`.
 func (a Android) DiscoverMDNS(ctx context.Context) ([]MDNSService, error) {
 	return a.mdns(ctx)
+}
+
+// DiscoverMDNSFallback returns ADB-discovered mDNS services, augmented by a
+// direct multicast DNS query when ADB reports no connect service (or errors).
+func (a Android) DiscoverMDNSFallback(ctx context.Context) ([]MDNSService, error) {
+	services, err := a.mdns(ctx)
+	if err == nil && hasConnectService(services) {
+		return services, nil
+	}
+	if a.NativeMDNS == nil {
+		return services, err
+	}
+	native, nerr := a.NativeMDNS(ctx)
+	if len(native) > 0 {
+		return mergeMDNSServices(services, native), nil
+	}
+	if err != nil {
+		if nerr != nil {
+			return services, err
+		}
+		return services, err
+	}
+	return services, nil
 }
 
 // ParseDevicesMDNSOutput parses the output of `adb mdns services`. Lines that
@@ -232,10 +259,23 @@ func (a Android) PairAndConnect(ctx context.Context, host, port, code string, wa
 		if err := ctx.Err(); err != nil {
 			return pairedMsg, "", err
 		}
-		services, discoverErr := a.DiscoverMDNS(ctx)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		discoverTimeout := 2 * time.Second
+		if remaining < discoverTimeout {
+			discoverTimeout = remaining
+		}
+		discCtx, discCancel := context.WithTimeout(ctx, discoverTimeout)
+		services, discoverErr := a.DiscoverMDNSFallback(discCtx)
+		discCancel()
 		if discoverErr == nil {
 			if svc, ok := selectConnectService(services, host); ok {
-				if _, connectErr := a.Connect(ctx, svc.Address); connectErr != nil {
+				connCtx, connCancel := context.WithTimeout(ctx, 4*time.Second)
+				_, connectErr := a.Connect(connCtx, svc.Address)
+				connCancel()
+				if connectErr != nil {
 					return pairedMsg, "", fmt.Errorf("paired, but connecting to %s failed: %w", svc.Address, connectErr)
 				}
 				return pairedMsg, svc.Address, nil
@@ -243,8 +283,11 @@ func (a Android) PairAndConnect(ctx context.Context, host, port, code string, wa
 		} else if ctx.Err() != nil {
 			return pairedMsg, "", ctx.Err()
 		}
+		if ctx.Err() != nil {
+			return pairedMsg, "", ctx.Err()
+		}
 
-		remaining := time.Until(deadline)
+		remaining = time.Until(deadline)
 		if remaining <= 0 {
 			break
 		}
@@ -278,7 +321,7 @@ func selectConnectService(services []MDNSService, host string) (MDNSService, boo
 			return svc, true
 		}
 	}
-	return candidates[len(candidates)-1], true
+	return MDNSService{}, false
 }
 
 // WirelessEndpoints returns the addresses of all _adb-tls-connect._tcp
@@ -414,20 +457,80 @@ type SavedEndpoints struct {
 }
 
 // Load returns the saved endpoints, trimming whitespace, dropping empties and
-// duplicates. Missing or corrupt files yield an empty slice.
+// duplicates. A missing file yields an empty slice. A corrupt file is
+// quarantined to *.corrupt-<timestamp> and the error is logged; callers that
+// need the error should use LoadWithError.
 func (s SavedEndpoints) Load() []string {
+	list, _ := s.LoadWithError()
+	return list
+}
+
+// LoadWithError is like Load but reports unreadable or corrupt files. When a
+// corrupt file is successfully quarantined, the returned error is a
+// *fileutil.CorruptError (see fileutil.Recovered) and any complete entries
+// salvaged from the file are returned alongside it.
+func (s SavedEndpoints) LoadWithError() ([]string, error) {
 	if s.Path == "" {
-		return nil
+		return nil, nil
 	}
-	data, err := os.ReadFile(s.Path)
+	data, found, rerr := fileutil.ReadFile(s.Path)
+	if rerr != nil {
+		err := fmt.Errorf("read saved endpoints %s: %w", s.Path, rerr)
+		log.Printf("phoneglide: %v", err)
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	list, perr := decodeEndpoints(data)
+	if perr != nil {
+		err := fileutil.NewCorruptError(s.Path, fmt.Errorf("decode saved endpoints: %w", perr))
+		log.Printf("phoneglide: %v", err)
+		return list, err
+	}
+	return list, nil
+}
+
+func decodeEndpoints(data []byte) ([]string, error) {
+	var raw []string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return salvageEndpoints(data), err
+	}
+	return cleanEndpointList(raw), nil
+}
+
+// salvageEndpoints recovers complete string elements from a truncated JSON
+// array so partial data is not lost when the file is quarantined.
+func salvageEndpoints(data []byte) []string {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	tok, err := dec.Token()
 	if err != nil {
 		return nil
 	}
-	var raw []string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if delim, ok := tok.(json.Delim); !ok || delim != '[' {
 		return nil
 	}
-	return cleanEndpointList(raw)
+	var out []string
+	for dec.More() {
+		var ep string
+		if err := dec.Decode(&ep); err != nil {
+			break
+		}
+		out = append(out, ep)
+	}
+	return cleanEndpointList(out)
+}
+
+// loadForUpdate loads the list for a read-modify-write operation. A corrupt
+// file that was successfully quarantined may be replaced with a fresh list; an
+// unreadable file or a corrupt file that could not be quarantined must not be
+// overwritten.
+func (s SavedEndpoints) loadForUpdate() ([]string, error) {
+	list, err := s.LoadWithError()
+	if err != nil && !fileutil.Recovered(err) {
+		return nil, err
+	}
+	return list, nil
 }
 
 func cleanEndpointList(in []string) []string {
@@ -463,45 +566,31 @@ func (s SavedEndpoints) Save(endpoints []string) error {
 		return fmt.Errorf("encode endpoints: %w", err)
 	}
 	data = append(data, '\n')
-
-	dir := filepath.Dir(s.Path)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create endpoints directory: %w", err)
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("secure endpoints directory: %w", err)
-		}
+	if err := s.preserveBeforeOverwrite(); err != nil {
+		return err
 	}
+	if err := fileutil.WriteAtomic(s.Path, data, 0o600); err != nil {
+		return fmt.Errorf("save endpoints: %w", err)
+	}
+	return nil
+}
 
-	tmp, err := os.CreateTemp(dir, ".endpoints-*.tmp")
+// preserveBeforeOverwrite ensures a direct Save cannot silently overwrite an
+// unreadable file or a corrupt file that has not yet been quarantined.
+func (s SavedEndpoints) preserveBeforeOverwrite() error {
+	existing, found, err := fileutil.ReadFile(s.Path)
 	if err != nil {
-		return fmt.Errorf("create temp endpoints file: %w", err)
+		return fmt.Errorf("refuse to overwrite unreadable endpoints %s: %w", s.Path, err)
 	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+	if !found {
+		return nil
 	}
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return fmt.Errorf("secure temp endpoints file: %w", err)
-	}
-	if _, err := io.Copy(tmp, strings.NewReader(string(data))); err != nil {
-		cleanup()
-		return fmt.Errorf("write endpoints: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return fmt.Errorf("sync endpoints: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("close endpoints: %w", err)
-	}
-	if err := os.Rename(tmpName, s.Path); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("replace endpoints file: %w", err)
+	if _, perr := decodeEndpoints(existing); perr != nil {
+		cerr := fileutil.NewCorruptError(s.Path, fmt.Errorf("decode saved endpoints: %w", perr))
+		log.Printf("phoneglide: %v", cerr)
+		if !fileutil.Recovered(cerr) {
+			return cerr
+		}
 	}
 	return nil
 }
@@ -512,7 +601,10 @@ func (s SavedEndpoints) Add(ep string) error {
 	if ep == "" {
 		return errors.New("endpoint is empty")
 	}
-	list := s.Load()
+	list, err := s.loadForUpdate()
+	if err != nil {
+		return err
+	}
 	for _, existing := range list {
 		if existing == ep {
 			return nil
@@ -528,13 +620,21 @@ func (s SavedEndpoints) Remove(ep string) error {
 	if ep == "" {
 		return errors.New("endpoint is empty")
 	}
-	list := s.Load()
+	list, err := s.loadForUpdate()
+	if err != nil {
+		return err
+	}
 	out := make([]string, 0, len(list))
+	removed := false
 	for _, existing := range list {
 		if existing == ep {
+			removed = true
 			continue
 		}
 		out = append(out, existing)
+	}
+	if !removed {
+		return nil
 	}
 	return s.Save(out)
 }

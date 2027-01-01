@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/alikhan37544/phoneglide/internal/winproc"
 )
 
 // maxOutputBytes caps command output captured by ExecRunner (1 MiB).
@@ -57,6 +59,7 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	winproc.Configure(cmd, false)
 	buf := &cappedBuffer{limit: maxOutputBytes}
 	cmd.Stdout = buf
 	cmd.Stderr = buf

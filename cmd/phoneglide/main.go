@@ -133,6 +133,10 @@ func cmdServe(args []string) error {
 	}
 	c := core.New(cfg)
 	srv := server.New(c, cfg.Token, loadWebFS())
+	srv.SetAllowRemote(*allowRemote)
+	if host, _, err := net.SplitHostPort(*addr); err == nil && host != "" {
+		srv.SetConfiguredHost(host)
+	}
 	shutdownCh := make(chan struct{}, 1)
 	srv.SetShutdown(func() {
 		select {
@@ -146,7 +150,7 @@ func cmdServe(args []string) error {
 	}
 	tcpAddr, _ := ln.Addr().(*net.TCPAddr)
 	baseURL := "http://" + listenerURLHost(tcpAddr, *addr)
-	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ReadTimeout: 30 * time.Minute}
 	log.Printf("PhoneGlide %s listening on %s", core.Version, ln.Addr())
 	log.Printf("Open the UI: %s", baseURL)
 	reconnectCtx, reconnectCancel := context.WithCancel(context.Background())

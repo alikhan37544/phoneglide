@@ -1,4 +1,4 @@
-PhoneGlide 1.1.2 — Linux portable bundle
+PhoneGlide 1.2.0 — Linux portable bundle
 =========================================
 
 Quick install (user-local, no root):
@@ -16,6 +16,10 @@ Launch "PhoneGlide" from your application launcher, or run:
 
 Uninstall:
   ./install.sh --uninstall
+
+Settings and downloaded tools are kept under ~/.config/phoneglide (including
+~/.config/phoneglide/tools) after uninstalling; remove that folder manually if
+you also want to delete your data.
 
 Runtime requirements (Linux):
   - A desktop session with GTK 3 and WebKitGTK 4.1

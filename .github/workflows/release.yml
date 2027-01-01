@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 env:
-  VERSION: "1.1.2"
+  VERSION: "1.2.0"
+  CGO_ENABLED: "0"
 
 jobs:
   checks:
@@ -21,9 +22,8 @@ jobs:
           go-version: "1.23"
       - name: Go formatting
         run: test -z "$(gofmt -l cmd internal *.go)"
-      - name: Version matches tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: test "${GITHUB_REF_NAME#v}" = "$VERSION"
+      - name: Version consistency
+        run: bash packaging/check-version.sh "$VERSION"
       - name: Go vet
         run: go vet ./...
       - name: Go tests
@@ -52,10 +52,10 @@ jobs:
       - name: Build daemon
         run: |
           mkdir -p build dist
-          go build -trimpath -ldflags "-s -w" -o build/phoneglide ./cmd/phoneglide
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/phoneglide ./cmd/phoneglide
       - name: Build desktop shell
         working-directory: desktop
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Stage Linux binaries
         run: |
           cp desktop/target/release/phoneglide-desktop build/phoneglide-desktop
@@ -67,6 +67,8 @@ jobs:
       - name: Verify packages
         run: |
           ls -lh dist
+          test -s "dist/PhoneGlide-${VERSION}-linux-amd64.deb"
+          test -s "dist/PhoneGlide-${VERSION}-linux-amd64.tar.gz"
           dpkg-deb --info "dist/PhoneGlide-${VERSION}-linux-amd64.deb"
           tar -tzf "dist/PhoneGlide-${VERSION}-linux-amd64.tar.gz"
       - uses: actions/upload-artifact@v4
@@ -77,6 +79,10 @@ jobs:
   windows:
     needs: checks
     runs-on: windows-latest
+    env:
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -86,22 +92,55 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop -> target
+      - name: Version consistency
+        shell: bash
+        run: bash packaging/check-version.sh "$VERSION"
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test
+        run: go test ./...
+      - name: JS syntax
+        shell: bash
+        run: |
+          node --check web/app.js
+          node --check web/ios-viewer.js
+      - name: Cargo test if available
+        shell: bash
+        working-directory: desktop
+        run: |
+          if command -v cargo >/dev/null 2>&1; then
+            cargo test --locked
+          else
+            echo "cargo not available; skipping cargo test"
+          fi
       - name: Build daemon
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build, dist | Out-Null
+          $env:CGO_ENABLED = "0"
           go build -trimpath -ldflags "-s -w" -o build/phoneglide.exe ./cmd/phoneglide
       - name: Build desktop shell
         working-directory: desktop
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Stage Windows files
         shell: pwsh
         run: |
           Copy-Item "desktop/target/release/phoneglide-desktop.exe" "build/PhoneGlide Desktop.exe"
           Copy-Item "packaging/windows/README.txt" "build/README.txt"
+          Copy-Item "packaging/windows/LICENSE.txt" "build/LICENSE.txt"
           Copy-Item "desktop/icons/icon.ico" "build/icon.ico"
           Copy-Item "packaging/windows/PhoneGlide.nsi" "build/PhoneGlide.nsi"
-          Compress-Archive -Path "build/PhoneGlide Desktop.exe", "build/phoneglide.exe", "build/README.txt" -DestinationPath "dist/PhoneGlide-$env:VERSION-windows-amd64.zip"
+          Copy-Item "packaging/windows/stop-phoneglide.ps1" "build/stop-phoneglide.ps1"
+          Copy-Item "packaging/windows/install-webview2.ps1" "build/install-webview2.ps1"
+      - name: Sign Windows binaries (optional)
+        if: env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          & "./packaging/windows/sign-windows.ps1" -Files "build/PhoneGlide Desktop.exe", "build/phoneglide.exe"
+      - name: Create Windows zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build/PhoneGlide Desktop.exe", "build/phoneglide.exe", "build/README.txt", "build/LICENSE.txt" -DestinationPath "dist/PhoneGlide-$env:VERSION-windows-amd64.zip"
       - name: Install NSIS
         shell: pwsh
         run: choco install nsis -y --no-progress
@@ -117,6 +156,24 @@ jobs:
           Pop-Location
           if ($code -ne 0) { exit $code }
           Get-ChildItem dist | Format-Table Name, Length
+      - name: Sign Windows installer (optional)
+        if: env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          & "./packaging/windows/sign-windows.ps1" -Files "dist/PhoneGlide-$env:VERSION-windows-amd64-setup.exe"
+      - name: Verify Windows artifacts
+        shell: pwsh
+        run: |
+          $files = @(
+            "dist/PhoneGlide-$env:VERSION-windows-amd64.zip",
+            "dist/PhoneGlide-$env:VERSION-windows-amd64-setup.exe"
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath $f) -or (Get-Item -LiteralPath $f).Length -le 0) {
+              throw "Missing or empty artifact: $f"
+            }
+          }
+          Get-Item $files | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -139,8 +196,8 @@ jobs:
       - name: Build universal daemon
         run: |
           mkdir -p build dist
-          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-arm64 ./cmd/phoneglide
-          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-amd64 ./cmd/phoneglide
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-arm64 ./cmd/phoneglide
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o build/phoneglide-amd64 ./cmd/phoneglide
           # Keep the daemon name distinct from the desktop app binary: default
           # macOS volumes are case-insensitive, so build/PhoneGlide and
           # build/phoneglide would be the same file.
@@ -149,14 +206,16 @@ jobs:
       - name: Build universal desktop shell
         working-directory: desktop
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
           lipo -create -output ../build/PhoneGlide target/aarch64-apple-darwin/release/phoneglide-desktop target/x86_64-apple-darwin/release/phoneglide-desktop
           file ../build/PhoneGlide
       - name: Build app bundle, zip, and DMG
         run: |
           bash packaging/macos/build-app.sh "$VERSION" build/PhoneGlide build/phoneglide-daemon desktop/icons/icon.icns dist
           ls -lh dist
+          test -s "dist/PhoneGlide-${VERSION}-macos-universal.zip"
+          test -s "dist/PhoneGlide-${VERSION}-macos-universal.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -173,12 +232,8 @@ jobs:
           path: artifacts
           pattern: release-*
           merge-multiple: true
-      - name: Generate checksums
-        run: |
-          cd artifacts
-          ls -lh
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+      - name: Verify expected artifacts and checksums
+        run: bash packaging/verify-release-artifacts.sh "$VERSION" artifacts
       - uses: softprops/action-gh-release@v2
         with:
           name: PhoneGlide ${{ env.VERSION }}

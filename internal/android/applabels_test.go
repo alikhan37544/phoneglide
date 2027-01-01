@@ -2,6 +2,8 @@ package android
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -74,5 +76,86 @@ func TestParseAppLabelLiteral(t *testing.T) {
 	binary.LittleEndian.PutUint32(manifest[4:], uint32(len(manifest)))
 	if got := ParseAppLabel(manifest, nil); got != "My Test App" {
 		t.Fatalf("ParseAppLabel literal = %q", got)
+	}
+}
+
+func TestLabelCacheCorruptQuarantinedAndPreserved(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PHONEGLIDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "android_app_labels.json")
+	original := `{"com.good":{"path":"/a.apk","label":"Good"},"com.bad":{"path":"/b.apk","label":"Broken`
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &Driver{labels: map[string]labelCacheEntry{}}
+	d.loadLabelCache()
+	if LabelCacheError() == nil {
+		t.Fatal("expected label cache load error")
+	}
+	d.labelsMu.Lock()
+	good := d.labels["com.good"].Label
+	d.labelsMu.Unlock()
+	if good != "Good" {
+		t.Fatalf("salvaged label = %q want Good", good)
+	}
+	matches, _ := filepath.Glob(path + ".corrupt-*")
+	if len(matches) != 1 {
+		t.Fatalf("expected one quarantine file, got %#v", matches)
+	}
+	if data, err := os.ReadFile(matches[0]); err != nil || string(data) != original {
+		t.Fatalf("quarantined content = %q err=%v", data, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("corrupt cache should have been moved: %v", err)
+	}
+
+	d.labelsMu.Lock()
+	d.labels["com.new"] = labelCacheEntry{Path: "/c.apk", Label: "New"}
+	d.labelsMu.Unlock()
+	d.saveLabelCache()
+	if err := LabelCacheError(); err != nil {
+		t.Fatalf("save after quarantine failed: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("fresh cache missing: %v", err)
+	}
+	if still, _ := filepath.Glob(path + ".corrupt-*"); len(still) != 1 {
+		t.Fatalf("quarantine copy disappeared: %#v", still)
+	}
+	d2 := &Driver{labels: map[string]labelCacheEntry{}}
+	d2.loadLabelCache()
+	if err := LabelCacheError(); err != nil {
+		t.Fatalf("reload of fresh cache failed: %v", err)
+	}
+	d2.labelsMu.Lock()
+	got := d2.labels["com.new"].Label
+	d2.labelsMu.Unlock()
+	if got != "New" {
+		t.Fatalf("reloaded label = %q want New", got)
+	}
+}
+
+func TestLabelCacheUnreadableRefusesOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PHONEGLIDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "android_app_labels.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := &Driver{labels: map[string]labelCacheEntry{}}
+	d.loadLabelCache()
+	if LabelCacheError() == nil {
+		t.Fatal("expected error reading label cache path")
+	}
+	d.labelsMu.Lock()
+	d.labels["com.x"] = labelCacheEntry{Path: "/x.apk", Label: "X"}
+	d.labelsMu.Unlock()
+	d.saveLabelCache()
+	if LabelCacheError() == nil {
+		t.Fatal("save must refuse to overwrite unreadable cache path")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("unreadable cache path should be preserved: info=%v err=%v", info, err)
 	}
 }
