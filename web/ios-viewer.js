@@ -420,7 +420,7 @@
         headers: { 'Content-Type': 'application/json', 'X-PhoneGlide-Token': token },
         body: JSON.stringify({
           kind: 'ios-viewer',
-          purpose: 'ios-viewer',
+          purpose: 'viewer',
           scope: 'ios-viewer',
           session: sessionId,
           session_id: sessionId,

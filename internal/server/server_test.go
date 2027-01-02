@@ -428,6 +428,13 @@ func TestTicketEndpointAndSingleUse(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("viewer ws ticket route = %d, want 404", rec.Code)
 	}
+	legacyViewerTicket := issueTicket(`{"purpose":"ios-viewer","session_id":"sess-1"}`)
+	req = newRequest("GET", "/api/ios-viewer/sess-1/ws?ticket="+legacyViewerTicket, nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy ios-viewer ticket route = %d, want 404", rec.Code)
+	}
 	wrongPurpose := issueTicket(`{"purpose":"ws"}`)
 	req = newRequest("GET", downloadPath+"&ticket="+wrongPurpose, nil)
 	rec = httptest.NewRecorder()

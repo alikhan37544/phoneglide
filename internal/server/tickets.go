@@ -194,6 +194,10 @@ func (s *Server) handleIssueTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	purpose := strings.ToLower(strings.TrimSpace(body.Purpose))
+	if purpose == "ios-viewer" {
+		// Compatibility alias used by older bundled iOS viewer pages.
+		purpose = TicketPurposeViewer
+	}
 	switch purpose {
 	case TicketPurposeDownload, TicketPurposeWS, TicketPurposeViewer:
 	default:
