@@ -155,6 +155,22 @@ func TestWirelessDeviceArgs(t *testing.T) {
 	}
 }
 
+func TestParseRemoteBrowseNativeDevices(t *testing.T) {
+	kvs := "62706c6973743030d10102544e554c4cd4030405060708090a5a4465766963654e616d655b50726f64756374547970655e50726f6475637456657273696f6e5e556e6971756544657669636549446c0041006c0069201900730020006900500068006f006e00655a6950686f6e6531332c315632372e332e315f101930303030383130312d30303133323532383245353030303145080b101924303f4e6772790000000000000101000000000000000b00000000000000000000000000000095"
+	out := `[{"authState":{"rawCase":"unauthenticated"},"connectionState":{"rawCase":"available","value":true},"deviceKVSData":{"$hex":"` + kvs + `"},"endpoint":"<endpoint>","model":"iPhone13,1","name":"Ali’s iPhone","udid":"00008101-001325282E50001E"}]`
+	got := ParseRemoteBrowse(out)
+	if len(got) != 1 {
+		t.Fatalf("got %d native entries", len(got))
+	}
+	w := got[0]
+	if w.Identifier != "00008101-001325282E50001E" || w.Name != "Ali’s iPhone" || w.Model != "iPhone13,1" || w.Version != "27.3.1" {
+		t.Fatalf("unexpected native entry: %+v", w)
+	}
+	if w.Address != "" {
+		t.Fatalf("native entry should not invent an address: %+v", w)
+	}
+}
+
 func TestParseRemoteBrowseNativeArrayAndVersionSuffix(t *testing.T) {
 	out := `[{"identifier":"RP-1","address":"192.168.1.34","port":49152,"deviceInfo":{"DeviceName":"iPhone"}}]`
 	got := ParseRemoteBrowse(out)

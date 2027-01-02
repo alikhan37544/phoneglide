@@ -107,7 +107,7 @@ Grab the package for your computer from [GitHub Releases](https://github.com/ali
 
 Then install the host tools for your phones — or let PhoneGlide do it: on first launch the app prompts to install missing `adb`, `scrcpy` 5.x, and `pymobiledevice3` automatically into your per-user app data folder. The complete walkthrough — install, wired and wireless Android, wired and wireless iPhone, hotspots, troubleshooting — is in **[docs/INSTALL.md](docs/INSTALL.md)**.
 
-Build from source instead:
+Build from source instead (requires Go 1.23+):
 
 ```sh
 make build
@@ -166,6 +166,12 @@ make desktop      # builds desktop/target/debug/phoneglide-desktop
 The shell looks for the daemon via `PHONEGLIDE_BIN`, next to the desktop executable, on `PATH`, or in the repository `bin/` directory. See [desktop/README.md](desktop/README.md) for sidecar placement, Linux WebKitGTK prerequisites, Windows/macOS notes, and the JS bridge (`open_panel`, `open_viewer`, `daemon_info`, `quit_app`).
 
 ## Development
+
+Build prerequisites: **Go 1.23+** for the daemon/CLI and web UI. Building the
+native desktop shell additionally requires Rust 1.77+ with Cargo (see
+[desktop/README.md](desktop/README.md) for platform libraries). Runtime phone
+tools (`adb`, `scrcpy`, `pymobiledevice3`) are still installed separately or
+through PhoneGlide's first-launch prompt.
 
 ```sh
 make test

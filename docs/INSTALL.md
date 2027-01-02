@@ -6,6 +6,11 @@ your computer and no account is required.
 
 ## 1. Download
 
+> Building PhoneGlide from source instead of using a release package requires
+> **Go 1.23+** for the daemon/CLI (plus Rust 1.77+/Cargo and the Tauri desktop
+> libraries for the native shell). See [README.md](../README.md#development)
+> and [desktop/README.md](../desktop/README.md).
+
 Pick the package for your computer from the GitHub Releases page:
 
 | Platform | Recommended download | Portable alternative |

@@ -22,6 +22,17 @@ runners; the scripts here can also be run locally on the matching OS.
 | `macos/build-app.sh` | Builds `PhoneGlide.app`, zip, and DMG on macOS |
 | `macos/README.txt` | Readme bundled in the macOS zip |
 
+## Build prerequisites
+
+Building PhoneGlide from source requires:
+
+- **Go 1.23 or newer** for the daemon/CLI (`make build`, `go test ./...`).
+- **Rust 1.77+ and Cargo** to build the native Tauri desktop shell (`make desktop`).
+- The platform desktop libraries listed in [desktop/README.md](../desktop/README.md).
+- Node.js is only needed for optional UI syntax checks (`node --check web/*.js`).
+
+Prebuilt installers do not require Go or Rust; these are build-time tools only.
+
 ## Local Linux build
 
 ```sh

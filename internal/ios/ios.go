@@ -36,6 +36,7 @@ type ExecRunner struct{}
 func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	winproc.Configure(cmd, false)
+	cmd.Env = pyMobileEnv()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -43,6 +44,64 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 		return out.Bytes(), ctx.Err()
 	}
 	return out.Bytes(), err
+}
+
+// pyMobileEnv supplies the environment pymobiledevice3 needs on hosts where
+// the platform's usbmuxd socket is exposed under an alternate name, and prefers
+// Apple's no-root native tunnel on macOS for automatically chosen tunnels.
+// Explicit user environment overrides are always preserved.
+func pyMobileEnv() []string {
+	env := os.Environ()
+	set := func(key, value string) {
+		if value == "" {
+			return
+		}
+		prefix := key + "="
+		for i, entry := range env {
+			if strings.HasPrefix(entry, prefix) {
+				env[i] = prefix + value
+				return
+			}
+		}
+		env = append(env, prefix+value)
+	}
+	if os.Getenv("USBMUXD_SOCKET_ADDRESS") == "" && os.Getenv("PYMOBILEDEVICE3_USBMUX") == "" {
+		if socket := altUsbmuxdSocket(); socket != "" {
+			set("USBMUXD_SOCKET_ADDRESS", socket)
+		}
+	}
+	if runtime.GOOS == "darwin" && os.Getenv("PYMOBILEDEVICE3_DEFAULT_FALLBACK") == "" {
+		set("PYMOBILEDEVICE3_DEFAULT_FALLBACK", "native")
+	}
+	return env
+}
+
+// altUsbmuxdSocket finds an active usbmuxd UNIX socket when the conventional
+// path is missing. macOS can expose the live listener under a suffixed name
+// (for example /var/run/usbmuxd_disabled) while launchd continues to report the
+// canonical listener path; connecting to the actual socket keeps USB device
+// discovery working instead of dropping off the usbmuxd transport entirely.
+func altUsbmuxdSocket() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	for _, candidate := range []string{"/var/run/usbmuxd", "/run/usbmuxd"} {
+		if info, err := os.Stat(candidate); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return ""
+		}
+	}
+	for _, dir := range []string{"/var/run", "/run"} {
+		matches, _ := filepath.Glob(filepath.Join(dir, "usbmuxd*"))
+		sort.Strings(matches)
+		for _, candidate := range matches {
+			info, err := os.Stat(candidate)
+			if err != nil || info.Mode()&os.ModeSocket == 0 {
+				continue
+			}
+			return candidate
+		}
+	}
+	return ""
 }
 
 type cachedInfo struct {
@@ -217,11 +276,14 @@ func hasRemotePairRecords() bool {
 }
 
 // WirelessInfo is one device advertising Apple's RemotePairing service over
-// Bonjour (already paired with this host).
+// Bonjour or reported by macOS's native remotepairingd browse.
 type WirelessInfo struct {
 	Identifier string `json:"identifier"`
-	Address    string `json:"address"`
-	Port       int    `json:"port"`
+	Address    string `json:"address,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Version    string `json:"version,omitempty"`
 }
 
 func decodeWirelessEntries(raw any) []WirelessInfo {
@@ -291,10 +353,46 @@ func decodeWirelessEntries(raw any) []WirelessInfo {
 		if port == 0 {
 			port = num(m, "Port")
 		}
-		if id == "" || addr == "" {
+		if id == "" {
 			continue
 		}
-		out = append(out, WirelessInfo{Identifier: id, Address: addr, Port: port})
+		if addr == "" {
+			// Native remotepairingd browse entries identify the device by UDID
+			// and carry metadata inline instead of a Bonjour host:port.
+			if port == 0 {
+				port = 49152
+			}
+		}
+		name := str(m, "name", "Name", "DeviceName")
+		model := str(m, "model", "Model", "ProductType")
+		version := str(m, "version", "Version", "ProductVersion", "OSVersion", "osVersion")
+		kvs := map[string]string{}
+		for key, value := range m {
+			if strings.EqualFold(key, "deviceKVSData") {
+				kvs = decodeDeviceKVS(value)
+				break
+			}
+		}
+		if name == "" {
+			name = kvs["DeviceName"]
+		}
+		if model == "" {
+			model = kvs["ProductType"]
+			if model == "" {
+				model = kvs["HardwareModel"]
+			}
+		}
+		if version == "" {
+			version = kvs["ProductVersion"]
+		}
+		out = append(out, WirelessInfo{
+			Identifier: id,
+			Address:    addr,
+			Port:       port,
+			Name:       name,
+			Model:      model,
+			Version:    version,
+		})
 	}
 	return out
 }
@@ -336,7 +434,7 @@ func ParseRemoteBrowse(output string) []WirelessInfo {
 	best := map[string]WirelessInfo{}
 	order := []string{}
 	for _, w := range entries {
-		if w.Identifier == "" || w.Address == "" {
+		if w.Identifier == "" {
 			continue
 		}
 		if w.Port <= 0 || w.Port > 65535 {
@@ -350,6 +448,20 @@ func ParseRemoteBrowse(output string) []WirelessInfo {
 		}
 		if rank(w.Address) > rank(cur.Address) {
 			best[w.Identifier] = w
+		} else if rank(w.Address) == rank(cur.Address) {
+			if cur.Address == "" && w.Address != "" {
+				cur.Address = w.Address
+			}
+			if cur.Name == "" {
+				cur.Name = w.Name
+			}
+			if cur.Model == "" {
+				cur.Model = w.Model
+			}
+			if cur.Version == "" {
+				cur.Version = w.Version
+			}
+			best[w.Identifier] = cur
 		}
 	}
 	out := make([]WirelessInfo, 0, len(order))
@@ -370,7 +482,14 @@ func pyMobileHome() string {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return filepath.Join(home, "Library", "Application Support", "pymobiledevice3")
+		// Older pymobiledevice3 releases stored records under Application
+		// Support; current releases follow XDG (~/.local/share). Read the
+		// legacy location when it exists, otherwise use the XDG path.
+		appSupport := filepath.Join(home, "Library", "Application Support", "pymobiledevice3")
+		if st, err := os.Stat(appSupport); err == nil && st.IsDir() {
+			return appSupport
+		}
+		return filepath.Join(home, ".local", "share", "pymobiledevice3")
 	case "windows":
 		if local := os.Getenv("LOCALAPPDATA"); local != "" {
 			return filepath.Join(local, "pymobiledevice3")
@@ -457,7 +576,11 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	if pyMobile == "" {
 		return nil
 	}
-	if !hasRemotePairRecords() {
+	// On macOS the native remotepairingd browse works without root and can
+	// discover a phone reachable over USB/NCM or the local network even when
+	// no pymobiledevice3 RemotePairing record exists yet. The record check is
+	// only a fast-path skip for the Bonjour browse on other platforms.
+	if runtime.GOOS != "darwin" && !hasRemotePairRecords() {
 		d.wirelessMu.Lock()
 		d.wirelessAt = time.Now()
 		d.wirelessCache = nil
@@ -474,7 +597,18 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	d.wirelessMu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	out, err := d.run(cctx, pyMobile, "remote", "browse", "--timeout", "1.2", "--no-native")
+	args := []string{"remote", "browse", "--timeout", "1.2"}
+	if runtime.GOOS != "darwin" {
+		// On macOS with pymobiledevice3 11.85+, the native remotepairingd browse
+		// works without root and is the default. Forcing --no-native makes the
+		// CLI suspend Apple's remoted daemon, which fails with an access-denied
+		// error in a normal user session.
+		args = append(args, "--no-native")
+	}
+	out, err := d.run(cctx, pyMobile, args...)
+	if err != nil && runtime.GOOS == "darwin" {
+		out, err = d.run(cctx, pyMobile, "remote", "browse", "--timeout", "1.2", "--no-native")
+	}
 	cancel()
 	if err != nil {
 		// Transient Bonjour/CLI failure: keep the last known wireless devices
@@ -489,27 +623,32 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	addrs := map[string]string{}
 	{
 		for _, w := range ParseRemoteBrowse(string(out)) {
-			addr := net.JoinHostPort(w.Address, strconv.Itoa(w.Port))
-			addrs[w.Identifier] = addr
+			addr := ""
+			if w.Address != "" {
+				addr = net.JoinHostPort(w.Address, strconv.Itoa(w.Port))
+				addrs[w.Identifier] = addr
+			}
 			info, ok := d.cachedWirelessMeta(w.Identifier)
 			if !ok {
-				info = Info{UDID: w.Identifier}
-				mctx, mcancel := context.WithTimeout(ctx, 4*time.Second)
-				if metaOut, metaErr := d.run(mctx, pyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", w.Identifier); metaErr == nil {
-					var raw map[string]any
-					if json.Unmarshal(metaOut, &raw) == nil {
-						if v, _ := raw["DeviceName"].(string); v != "" {
-							info.Name = v
-						}
-						if v, _ := raw["ProductVersion"].(string); v != "" {
-							info.Version = v
-						}
-						if v, _ := raw["ProductType"].(string); v != "" {
-							info.Product = v
+				info = Info{UDID: w.Identifier, Name: w.Name, Product: w.Model, Version: w.Version}
+				if addr != "" && (info.Name == "" || info.Version == "" || info.Product == "") {
+					mctx, mcancel := context.WithTimeout(ctx, 4*time.Second)
+					if metaOut, metaErr := d.run(mctx, pyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", w.Identifier); metaErr == nil {
+						var raw map[string]any
+						if json.Unmarshal(metaOut, &raw) == nil {
+							if v, _ := raw["DeviceName"].(string); v != "" {
+								info.Name = v
+							}
+							if v, _ := raw["ProductVersion"].(string); v != "" {
+								info.Version = v
+							}
+							if v, _ := raw["ProductType"].(string); v != "" {
+								info.Product = v
+							}
 						}
 					}
+					mcancel()
 				}
-				mcancel()
 				if info.Name == "" || info.Version == "" {
 					record := readPairRecord(w.Identifier)
 					if info.Name == "" {
@@ -521,6 +660,18 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 				}
 				if info.Name != "" || info.Version != "" || info.Product != "" {
 					d.storeWirelessMeta(w.Identifier, info)
+				}
+			} else {
+				// Refresh mutable metadata (e.g. after an iOS update or rename)
+				// while keeping previously resolved RemotePairing identity intact.
+				if info.Name == "" {
+					info.Name = w.Name
+				}
+				if info.Product == "" {
+					info.Product = w.Model
+				}
+				if info.Version == "" {
+					info.Version = w.Version
 				}
 			}
 			if info.Name == "" {
@@ -783,6 +934,7 @@ func (d *Driver) Detail(ctx context.Context, udid string) (map[string]string, er
 				if info.UDID == udid {
 					detail["DeviceName"] = info.Name
 					detail["ProductType"] = info.Product
+					detail["ProductVersion"] = info.Version
 					detail["ConnectionType"] = "Wi-Fi"
 					detail["RemotePairing"] = addr
 					break
@@ -1018,6 +1170,7 @@ func (d *Driver) ClipboardSet(ctx context.Context, udid, text string) error {
 	args := append([]string{"developer", "core-device", "copy"}, d.deviceArgs(udid)...)
 	cmd := exec.CommandContext(ctx, pyMobile, args...)
 	winproc.Configure(cmd, false)
+	cmd.Env = pyMobileEnv()
 	cmd.Stdin = strings.NewReader(text)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

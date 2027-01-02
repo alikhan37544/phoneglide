@@ -38,6 +38,8 @@ desktop/
 ## Prerequisites
 
 - Rust 1.77+ and Cargo (tested with Rust 1.101.0).
+- Go 1.23+ to build the `phoneglide` daemon binary (the daemon can also be
+  installed from a release package).
 - The `phoneglide` daemon binary (built from the repo root with `make build` or
   `go build -o bin/phoneglide ./cmd/phoneglide`), either already running or
   available for the shell to spawn.
