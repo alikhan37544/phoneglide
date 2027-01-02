@@ -2,16 +2,19 @@ package android
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf16"
 
 	"github.com/alikhan37544/phoneglide/internal/fileutil"
@@ -455,6 +458,13 @@ func ParseAppLabel(manifest, arsc []byte) string {
 	if literal != "" {
 		return cleanLabel(literal)
 	}
+	return resolveAppLabelRef(ref, arsc)
+}
+
+func resolveAppLabelRef(ref uint32, arsc []byte) string {
+	if ref == 0 {
+		return ""
+	}
 	table, err := parseResourceTable(arsc)
 	if err != nil {
 		return ""
@@ -604,6 +614,8 @@ func (d *Driver) saveLabelCache() {
 	if path == "" {
 		return
 	}
+	d.labelSaveMu.Lock()
+	defer d.labelSaveMu.Unlock()
 	if _, blocked := labelCacheBlockedPaths.Load(path); blocked {
 		setLabelCacheError(fmt.Errorf("save app label cache %s: original file could not be read; refusing to overwrite", path))
 		return
@@ -635,106 +647,280 @@ func (d *Driver) saveLabelCache() {
 	setLabelCacheError(nil)
 }
 
-// extractApkResources pulls AndroidManifest.xml and resources.arsc from an
-// APK in a single adb exec-out call, using control-byte markers.
-func (d *Driver) extractApkResources(ctx context.Context, serial, apkPath string) ([]byte, []byte, bool) {
+// extractApkEntry pulls one file from an APK with adb exec-out, using
+// control-byte markers so binary output is not mixed with shell diagnostics.
+func (d *Driver) extractApkEntry(ctx context.Context, serial, apkPath, unpackScript string) ([]byte, bool) {
 	adb := d.ADBPath()
 	if adb == "" || apkPath == "" {
-		return nil, nil, false
+		return nil, false
 	}
-	const script = `printf '\001PGM\002'; unzip -p "$1" AndroidManifest.xml 2>/dev/null; printf '\001PGR\002'; unzip -p "$1" resources.arsc 2>/dev/null; printf '\001PGE\002'`
+	script := `printf '\001PGS\002'; ` + unpackScript + `; printf '\001PGE\002'`
 	cmd := exec.CommandContext(ctx, adb, "-s", serial, "exec-out", "sh", "-c", script, "sh", apkPath)
 	winproc.Configure(cmd, false)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return nil, nil, false
+		return nil, false
 	}
 	b := stdout.Bytes()
-	markM := []byte{1, 'P', 'G', 'M', 2}
-	markR := []byte{1, 'P', 'G', 'R', 2}
+	markS := []byte{1, 'P', 'G', 'S', 2}
 	markE := []byte{1, 'P', 'G', 'E', 2}
-	m1 := bytes.Index(b, markM)
-	m2 := bytes.Index(b, markR)
-	m3 := bytes.Index(b, markE)
-	if m1 < 0 || m2 < 0 || m3 < 0 || !(m1 < m2 && m2 < m3) {
-		return nil, nil, false
+	m1 := bytes.Index(b, markS)
+	m2 := bytes.Index(b, markE)
+	if m1 < 0 || m2 < 0 || m2 < m1+len(markS) {
+		return nil, false
 	}
-	manifest := b[m1+len(markM) : m2]
-	arsc := b[m2+len(markR) : m3]
-	return manifest, arsc, true
+	return b[m1+len(markS) : m2], true
 }
 
-func (d *Driver) resolveLabels(ctx context.Context, serial string, entries []packagePath) map[string]string {
-	results := make(map[string]string, len(entries))
-	var missing []packagePath
+// extractApkManifest pulls only AndroidManifest.xml (typically a few hundred
+// KB), avoiding a multi-tens-of-MB resources.arsc transfer for apps with a
+// literal label in the manifest.
+func (d *Driver) extractApkManifest(ctx context.Context, serial, apkPath string) ([]byte, bool) {
+	const unpack = `unzip -p "$1" AndroidManifest.xml 2>/dev/null`
+	return d.extractApkEntry(ctx, serial, apkPath, unpack)
+}
+
+// extractApkResourceTable pulls resources.arsc, gzip-compressed on the phone
+// when gzip is available. Android resource tables can be 40-60 MB uncompressed;
+// compressing in transit cuts wireless transfer time substantially.
+func (d *Driver) extractApkResourceTable(ctx context.Context, serial, apkPath string) ([]byte, bool) {
+	const unpack = `if command -v gzip >/dev/null 2>&1; then unzip -p "$1" resources.arsc 2>/dev/null | gzip -1 -c; else unzip -p "$1" resources.arsc 2>/dev/null; fi`
+	raw, ok := d.extractApkEntry(ctx, serial, apkPath, unpack)
+	if !ok || len(raw) == 0 {
+		return nil, false
+	}
+	return decodeResourceTableBytes(raw)
+}
+
+func decodeResourceTableBytes(raw []byte) ([]byte, bool) {
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, false
+		}
+		defer zr.Close()
+		decoded, err := io.ReadAll(zr)
+		if err != nil {
+			return nil, false
+		}
+		return decoded, true
+	}
+	return raw, true
+}
+
+const (
+	// labelResolveWait bounds how long an app-list request waits for newly
+	// discovered labels before returning package-name placeholders. Slow
+	// extractions continue in the background and fill the cache.
+	labelResolveWait     = 1500 * time.Millisecond
+	labelJobTimeout      = 90 * time.Second
+	labelResolveWorkers  = 4
+	labelManifestWorkers = 6
+	// labelRetryDelay prevents apps whose APK has no parseable label (or failed
+	// transiently) from delaying every refresh with repeated extraction attempts.
+	labelRetryDelay = 10 * time.Minute
+)
+
+func labelJobKey(serial, pkg, apkPath string) string {
+	return serial + "\x00" + pkg + "\x00" + apkPath
+}
+
+// resolveLabels returns known labels plus the number of entries still being
+// resolved in the background. It never blocks on slow APK extractions for more
+// than labelResolveWait.
+func (d *Driver) resolveLabels(ctx context.Context, serial string, entries []packagePath) (map[string]string, int) {
 	d.labelsMu.Lock()
 	if d.labels == nil {
 		d.labels = map[string]labelCacheEntry{}
 	}
+	if d.labelJobs == nil {
+		d.labelJobs = map[string]bool{}
+	}
+	if d.labelRetry == nil {
+		d.labelRetry = map[string]time.Time{}
+	}
+	var toStart []packagePath
+	for _, entry := range entries {
+		if cached, ok := d.labels[entry.Package]; ok && cached.Label != "" && (entry.Path == "" || cached.Path == entry.Path) {
+			continue
+		}
+		if entry.Path == "" {
+			continue
+		}
+		key := labelJobKey(serial, entry.Package, entry.Path)
+		if retryAt, ok := d.labelRetry[key]; ok && time.Now().Before(retryAt) {
+			continue
+		}
+		if !d.labelJobs[key] {
+			d.labelJobs[key] = true
+			toStart = append(toStart, entry)
+		}
+	}
+	d.labelsMu.Unlock()
+
+	if len(toStart) > 0 {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.resolveLabelBatch(serial, toStart)
+		}()
+		wait := labelResolveWait
+		if wait <= 0 {
+			wait = time.Millisecond
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+
+	results := make(map[string]string, len(entries))
+	pending := 0
+	d.labelsMu.Lock()
 	for _, entry := range entries {
 		if cached, ok := d.labels[entry.Package]; ok && cached.Label != "" && (entry.Path == "" || cached.Path == entry.Path) {
 			results[entry.Package] = cached.Label
 			continue
 		}
-		if entry.Path != "" {
-			missing = append(missing, entry)
+		if entry.Path != "" && d.labelJobs[labelJobKey(serial, entry.Package, entry.Path)] {
+			pending++
 		}
 	}
 	d.labelsMu.Unlock()
-	if len(missing) == 0 {
-		return results
+	return results, pending
+}
+
+type labelRefJob struct {
+	entry packagePath
+	ref   uint32
+}
+
+// finishLabelJob records a resolved label (or marks the entry for retry) and
+// clears its in-flight marker.
+func (d *Driver) finishLabelJob(key, pkg, apkPath, label string) bool {
+	d.labelsMu.Lock()
+	defer d.labelsMu.Unlock()
+	if label != "" {
+		if d.labels == nil {
+			d.labels = map[string]labelCacheEntry{}
+		}
+		d.labels[pkg] = labelCacheEntry{Path: apkPath, Label: label}
+		if d.labelRetry != nil {
+			delete(d.labelRetry, key)
+		}
+		delete(d.labelJobs, key)
+		return true
 	}
-	// Bound concurrency: each worker runs one adb exec-out for an APK's
-	// manifest + resource table.
-	workers := 8
-	if len(missing) < workers {
-		workers = len(missing)
+	if d.labelRetry == nil {
+		d.labelRetry = map[string]time.Time{}
+	}
+	d.labelRetry[key] = time.Now().Add(labelRetryDelay)
+	delete(d.labelJobs, key)
+	return false
+}
+
+// resolveLabelBatch resolves labels in two phases: all manifests first (small
+// payloads that yield literal labels immediately), then resource tables only
+// for entries whose label is a resource reference. This keeps multi-hundred-KB
+// manifest reads from queueing behind 10+ MB resource-table transfers.
+func (d *Driver) resolveLabelBatch(serial string, batch []packagePath) {
+	refs := d.resolveManifestPhase(serial, batch)
+	if len(refs) > 0 {
+		d.resolveResourcePhase(serial, refs)
+	}
+}
+
+func (d *Driver) resolveManifestPhase(serial string, batch []packagePath) []labelRefJob {
+	workers := labelManifestWorkers
+	if len(batch) < workers {
+		workers = len(batch)
 	}
 	jobs := make(chan packagePath)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	var refsMu sync.Mutex
+	var refs []labelRefJob
 	changed := false
+	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for entry := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				manifest, arsc, ok := d.extractApkResources(ctx, serial, entry.Path)
-				label := ""
+				key := labelJobKey(serial, entry.Package, entry.Path)
+				ctx, cancel := context.WithTimeout(context.Background(), labelJobTimeout)
+				manifest, ok := d.extractApkManifest(ctx, serial, entry.Path)
+				cancel()
 				if ok {
-					label = ParseAppLabel(manifest, arsc)
+					literal, ref, parsed := parseManifestLabel(manifest)
+					if parsed && literal != "" {
+						if d.finishLabelJob(key, entry.Package, entry.Path, cleanLabel(literal)) {
+							refsMu.Lock()
+							changed = true
+							refsMu.Unlock()
+						}
+						continue
+					}
+					if parsed && ref != 0 {
+						refsMu.Lock()
+						refs = append(refs, labelRefJob{entry: entry, ref: ref})
+						refsMu.Unlock()
+						continue
+					}
 				}
-				if label == "" {
-					continue
-				}
-				mu.Lock()
-				results[entry.Package] = label
-				changed = true
-				mu.Unlock()
-				d.labelsMu.Lock()
-				d.labels[entry.Package] = labelCacheEntry{Path: entry.Path, Label: label}
-				d.labelsMu.Unlock()
+				d.finishLabelJob(key, entry.Package, entry.Path, "")
 			}
 		}()
 	}
-	for _, entry := range missing {
-		select {
-		case jobs <- entry:
-		case <-ctx.Done():
-			break
-		}
-		if ctx.Err() != nil {
-			break
-		}
+	for _, entry := range batch {
+		jobs <- entry
 	}
 	close(jobs)
 	wg.Wait()
 	if changed {
 		d.saveLabelCache()
 	}
-	return results
+	return refs
+}
+
+func (d *Driver) resolveResourcePhase(serial string, refs []labelRefJob) {
+	workers := labelResolveWorkers
+	if len(refs) < workers {
+		workers = len(refs)
+	}
+	jobs := make(chan labelRefJob)
+	var changedMu sync.Mutex
+	changed := false
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ref := range jobs {
+				key := labelJobKey(serial, ref.entry.Package, ref.entry.Path)
+				ctx, cancel := context.WithTimeout(context.Background(), labelJobTimeout)
+				arsc, ok := d.extractApkResourceTable(ctx, serial, ref.entry.Path)
+				cancel()
+				label := ""
+				if ok {
+					label = resolveAppLabelRef(ref.ref, arsc)
+				}
+				if d.finishLabelJob(key, ref.entry.Package, ref.entry.Path, label) {
+					changedMu.Lock()
+					changed = true
+					changedMu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, ref := range refs {
+		jobs <- ref
+	}
+	close(jobs)
+	wg.Wait()
+	if changed {
+		d.saveLabelCache()
+	}
 }

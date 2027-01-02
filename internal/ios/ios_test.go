@@ -1,6 +1,43 @@
 package ios
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+type fakeRunner struct {
+	calls []string
+	run   func(name string, args ...string) ([]byte, error)
+}
+
+func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	if f.run != nil {
+		return f.run(name, args...)
+	}
+	return nil, nil
+}
+
+func TestDiscoverPyMobileSkipsSlowProbeWithoutUSBDevices(t *testing.T) {
+	r := &fakeRunner{run: func(name string, args ...string) ([]byte, error) {
+		if strings.HasSuffix(name, "idevice_id") {
+			return []byte("ERROR: Unable to retrieve device list!\n"), errors.New("exit status 255")
+		}
+		t.Fatalf("unexpected slow probe: %s %v", name, args)
+		return nil, nil
+	}}
+	d := New("idevice_id", "", "pymobiledevice3", "")
+	d.Runner = r
+	infos, err := d.discoverPyMobile(context.Background())
+	if err != nil || len(infos) != 0 {
+		t.Fatalf("discoverPyMobile = %v, %v; want empty nil", infos, err)
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("calls = %v, want only fast probe", r.calls)
+	}
+}
 
 func TestParseVersionSupport(t *testing.T) {
 	cases := []struct {

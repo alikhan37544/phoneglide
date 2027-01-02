@@ -66,6 +66,8 @@ Device IDs are stable strings of the form `android:<serial>` or `ios:<udid>`. Th
 
 // App
 { "package": "org.mozilla.firefox", "label": "Firefox", "system": false } // label may equal package
+// App-list response: { "apps": [...], "pending": 0 }
+// pending counts labels still being resolved in the background; re-fetch to pick them up.
 ```
 
 ## State

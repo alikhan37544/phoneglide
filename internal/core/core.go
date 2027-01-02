@@ -438,24 +438,24 @@ func (c *Core) Detail(ctx context.Context, id string) (model.DeviceDetail, error
 	return model.DeviceDetail{Device: dev, Detail: detail}, nil
 }
 
-func (c *Core) Apps(ctx context.Context, id string, all bool) ([]model.App, error) {
+func (c *Core) Apps(ctx context.Context, id string, all bool) ([]model.App, int, error) {
 	if err := requireFeature(c.features().Apps, "App drawer"); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	dev, err := c.deviceByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if dev.State != model.StateOnline {
-		return nil, fmt.Errorf("device is %s; accept the debugging/trust prompt on the phone", dev.State)
+		return nil, 0, fmt.Errorf("device is %s; accept the debugging/trust prompt on the phone", dev.State)
 	}
 	if dev.Driver == model.DriverIOS {
 		if !c.features().IOSCoreDevice {
-			return nil, errors.New("iOS CoreDevice features are disabled in Settings → Features")
+			return nil, 0, errors.New("iOS CoreDevice features are disabled in Settings → Features")
 		}
 		apps, err := c.ios.Apps(ctx, dev.Serial)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if !all {
 			filtered := make([]model.App, 0, len(apps))
@@ -465,10 +465,10 @@ func (c *Core) Apps(ctx context.Context, id string, all bool) ([]model.App, erro
 				}
 			}
 			if len(filtered) > 0 {
-				return filtered, nil
+				return filtered, 0, nil
 			}
 		}
-		return apps, nil
+		return apps, 0, nil
 	}
 	return c.android.Apps(ctx, dev.Serial, all)
 }

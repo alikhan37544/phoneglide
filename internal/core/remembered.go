@@ -175,6 +175,7 @@ func (c *Core) rememberedDevices() []connect.SavedDevice {
 			})
 		}
 	}
+	list, _, _ = dedupeRememberedRecords(list)
 	sort.SliceStable(list, func(i, j int) bool {
 		if list[i].Driver != list[j].Driver {
 			return list[i].Driver < list[j].Driver
@@ -301,9 +302,87 @@ func (c *Core) ForgetRemembered(ctx context.Context, id, address string) error {
 	return nil
 }
 
+func rememberedHost(rec connect.SavedDevice) string {
+	host := strings.ToLower(strings.TrimSpace(rec.Host))
+	if host == "" {
+		host = endpointHost(rec.Address)
+	}
+	return host
+}
+
+func betterRememberedRecord(a, b connect.SavedDevice) bool {
+	if (a.Address != "") != (b.Address != "") {
+		return a.Address != ""
+	}
+	if !a.LastSeen.Equal(b.LastSeen) {
+		return a.LastSeen.After(b.LastSeen)
+	}
+	if (a.Name != "") != (b.Name != "") {
+		return a.Name != ""
+	}
+	return false
+}
+
+// dedupeRememberedRecords collapses duplicate Android records for the same
+// phone (for example after its Wi-Fi IP changed) keeping the freshest record.
+// It reports the hosts that were dropped so stale legacy endpoints can be
+// cleaned up alongside the remembered store.
+func dedupeRememberedRecords(list []connect.SavedDevice) ([]connect.SavedDevice, map[string]bool, bool) {
+	if len(list) < 2 {
+		return list, nil, false
+	}
+	kept := make([]connect.SavedDevice, 0, len(list))
+	staleHosts := map[string]bool{}
+	changed := false
+	for _, rec := range list {
+		dup := -1
+		for i := range kept {
+			if kept[i].Driver != rec.Driver {
+				continue
+			}
+			if kept[i].ID == rec.ID {
+				dup = i
+				break
+			}
+			if rec.Driver == model.DriverIOS {
+				if rec.Serial != "" && kept[i].Serial == rec.Serial {
+					dup = i
+					break
+				}
+				continue
+			}
+			if rememberedHost(kept[i]) != "" && rememberedHost(kept[i]) == rememberedHost(rec) {
+				dup = i
+				break
+			}
+			ni := strings.ToLower(strings.TrimSpace(kept[i].Name))
+			nr := strings.ToLower(strings.TrimSpace(rec.Name))
+			if ni != "" && ni == nr {
+				dup = i
+				break
+			}
+		}
+		if dup < 0 {
+			kept = append(kept, rec)
+			continue
+		}
+		changed = true
+		if betterRememberedRecord(rec, kept[dup]) {
+			if h := rememberedHost(kept[dup]); h != "" {
+				staleHosts[h] = true
+			}
+			kept[dup] = rec
+		} else if h := rememberedHost(rec); h != "" {
+			staleHosts[h] = true
+		}
+	}
+	return kept, staleHosts, changed
+}
+
 // refreshRememberedObserved keeps remembered records' names/addresses fresh
 // and records newly discovered Android wireless devices. It only writes the
-// store when a record actually changed.
+// store when a record actually changed, collapsing duplicate records when a
+// phone's IP address changes.
 func (c *Core) refreshRememberedObserved(devices []model.Device) {
 	if c.remembered.Path == "" {
 		return
@@ -312,7 +391,8 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 	defer c.rememberedMu.Unlock()
 	list := c.remembered.Load()
 	changed := false
-	find := func(id, host, serial string) int {
+	staleHosts := map[string]bool{}
+	find := func(id, host, serial, name string) int {
 		for i := range list {
 			if id != "" && list[i].ID == id {
 				return i
@@ -322,6 +402,13 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 			}
 			if host != "" && list[i].Driver == model.DriverAndroid && strings.EqualFold(list[i].Host, host) {
 				return i
+			}
+		}
+		if name != "" {
+			for i := range list {
+				if list[i].Driver == model.DriverAndroid && strings.EqualFold(strings.TrimSpace(list[i].Name), strings.TrimSpace(name)) {
+					return i
+				}
 			}
 		}
 		return -1
@@ -336,7 +423,10 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 				continue
 			}
 			id := androidRememberedID(host)
-			idx := find(id, host, "")
+			idx := find(id, host, "", "")
+			if idx < 0 && strings.TrimSpace(dev.Name) != "" {
+				idx = find("", "", "", dev.Name)
+			}
 			if idx < 0 {
 				list = append(list, connect.SavedDevice{
 					Driver:   model.DriverAndroid,
@@ -351,20 +441,33 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 				continue
 			}
 			rec := &list[idx]
+			oldHost := rememberedHost(*rec)
+			if oldHost != "" && oldHost != host {
+				staleHosts[oldHost] = true
+			}
+			devChanged := false
+			if rec.ID != id {
+				rec.ID = id
+				devChanged = true
+			}
 			if rec.Name != dev.Name && dev.Name != "" {
 				rec.Name = dev.Name
-				changed = true
+				devChanged = true
 			}
 			if dev.Address != "" && rec.Address != dev.Address {
 				rec.Address = dev.Address
-				changed = true
+				devChanged = true
 			}
 			if host != "" && rec.Host != host {
 				rec.Host = host
-				changed = true
+				devChanged = true
 			}
 			if dev.Serial != "" && rec.Serial != dev.Serial {
 				rec.Serial = dev.Serial
+				devChanged = true
+			}
+			if devChanged {
+				rec.LastSeen = time.Now().UTC()
 				changed = true
 			}
 		} else if dev.Driver == model.DriverIOS && dev.Transport == model.TransportWiFi {
@@ -373,7 +476,7 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 				continue
 			}
 			id := iosRememberedID(serial)
-			idx := find(id, "", serial)
+			idx := find(id, "", serial, "")
 			if idx < 0 {
 				continue
 			}
@@ -385,6 +488,36 @@ func (c *Core) refreshRememberedObserved(devices []model.Device) {
 			if dev.Address != "" && rec.Address != dev.Address {
 				rec.Address = dev.Address
 				rec.Host = endpointHost(dev.Address)
+				changed = true
+			}
+		}
+	}
+	var deduped []connect.SavedDevice
+	var moreStale map[string]bool
+	var dedupedChanged bool
+	deduped, moreStale, dedupedChanged = dedupeRememberedRecords(list)
+	if dedupedChanged {
+		list = deduped
+		changed = true
+	}
+	for h := range moreStale {
+		staleHosts[h] = true
+	}
+	keptHosts := map[string]bool{}
+	for _, rec := range list {
+		if rec.Driver == model.DriverAndroid {
+			if h := rememberedHost(rec); h != "" {
+				keptHosts[h] = true
+			}
+		}
+	}
+	for host := range staleHosts {
+		if host == "" || keptHosts[host] {
+			continue
+		}
+		for _, ep := range c.savedList() {
+			if endpointHost(ep) == host {
+				_ = c.removeSaved(ep)
 				changed = true
 			}
 		}

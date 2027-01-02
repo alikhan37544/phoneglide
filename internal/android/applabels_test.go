@@ -1,6 +1,8 @@
 package android
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -76,6 +78,27 @@ func TestParseAppLabelLiteral(t *testing.T) {
 	binary.LittleEndian.PutUint32(manifest[4:], uint32(len(manifest)))
 	if got := ParseAppLabel(manifest, nil); got != "My Test App" {
 		t.Fatalf("ParseAppLabel literal = %q", got)
+	}
+}
+
+func TestDecodeResourceTableBytes(t *testing.T) {
+	raw := []byte("resource-table-bytes")
+	if got, ok := decodeResourceTableBytes(raw); !ok || string(got) != string(raw) {
+		t.Fatalf("raw decode = %q ok=%v", got, ok)
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodeResourceTableBytes(buf.Bytes()); !ok || string(got) != string(raw) {
+		t.Fatalf("gzip decode = %q ok=%v", got, ok)
+	}
+	if _, ok := decodeResourceTableBytes(buf.Bytes()[:2]); ok {
+		t.Fatal("truncated gzip stream should fail")
 	}
 }
 

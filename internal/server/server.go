@@ -116,6 +116,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
+	s.mux.HandleFunc("DELETE /api/sessions/ended", s.handleDismissEndedSessions)
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.handleSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleStopSession)
 
@@ -445,12 +446,12 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 	all := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
-	apps, err := s.core.Apps(r.Context(), r.PathValue("id"), all)
+	apps, pending, err := s.core.Apps(r.Context(), r.PathValue("id"), all)
 	if err != nil {
 		writeError(w, errorStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps, "pending": pending})
 }
 
 func (s *Server) handleLaunchApp(w http.ResponseWriter, r *http.Request) {
@@ -746,6 +747,11 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDismissEndedSessions(w http.ResponseWriter, r *http.Request) {
+	removed := s.core.DismissEndedSessions()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": removed})
 }
 
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {

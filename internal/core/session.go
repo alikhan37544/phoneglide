@@ -165,24 +165,76 @@ func (c *Core) StopSession(id string) error {
 	return nil
 }
 
+const (
+	maxSessionsTotal = 40
+	maxEndedSessions = 10
+)
+
+func sessionIdentity(s model.Session) string {
+	return s.DeviceID + "\x00" + s.Kind + "\x00" + s.Package
+}
+
 func (c *Core) pruneSessionsLocked() {
-	if len(c.sessions) <= 40 {
-		return
-	}
-	ended := make([]model.Session, 0)
+	activeKeys := map[string]bool{}
 	for _, e := range c.sessions {
-		if e.session.State == model.SessionExited || e.session.State == model.SessionError {
-			ended = append(ended, e.session)
+		if e.session.State == model.SessionStarting || e.session.State == model.SessionRunning {
+			activeKeys[sessionIdentity(e.session)] = true
 		}
 	}
-	sort.Slice(ended, func(i, j int) bool {
-		ai, aj := ended[i].CreatedAt, ended[j].CreatedAt
-		return ai.Before(aj)
-	})
-	for len(c.sessions) > 40 && len(ended) > 0 {
-		delete(c.sessions, ended[0].ID)
-		ended = ended[1:]
+	ended := make([]*sessionEntry, 0)
+	for _, e := range c.sessions {
+		if e.session.State == model.SessionExited || e.session.State == model.SessionError {
+			ended = append(ended, e)
+		}
 	}
+	// Newest first so one ended entry per logical window is retained.
+	sort.Slice(ended, func(i, j int) bool {
+		ti, tj := ended[i].session.CreatedAt, ended[j].session.CreatedAt
+		if ti.Equal(tj) {
+			return ended[i].session.ID > ended[j].session.ID
+		}
+		return ti.After(tj)
+	})
+	seenEnded := map[string]bool{}
+	for _, e := range ended {
+		key := sessionIdentity(e.session)
+		if activeKeys[key] || seenEnded[key] {
+			delete(c.sessions, e.session.ID)
+			continue
+		}
+		seenEnded[key] = true
+	}
+	remaining := make([]*sessionEntry, 0)
+	for _, e := range c.sessions {
+		if e.session.State == model.SessionExited || e.session.State == model.SessionError {
+			remaining = append(remaining, e)
+		}
+	}
+	sort.Slice(remaining, func(i, j int) bool {
+		ti, tj := remaining[i].session.CreatedAt, remaining[j].session.CreatedAt
+		if ti.Equal(tj) {
+			return remaining[i].session.ID < remaining[j].session.ID
+		}
+		return ti.Before(tj)
+	})
+	for (len(remaining) > maxEndedSessions || len(c.sessions) > maxSessionsTotal) && len(remaining) > 0 {
+		delete(c.sessions, remaining[0].session.ID)
+		remaining = remaining[1:]
+	}
+}
+
+// DismissEndedSessions removes every exited/error session from memory.
+func (c *Core) DismissEndedSessions() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed := 0
+	for id, e := range c.sessions {
+		if e.session.State == model.SessionExited || e.session.State == model.SessionError {
+			delete(c.sessions, id)
+			removed++
+		}
+	}
+	return removed
 }
 
 func (c *Core) Close() {
@@ -825,7 +877,13 @@ func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin stri
 			} else {
 				e.session.State = model.SessionExited
 			}
+			// Free per-session process/request data and the output ring buffer;
+			// the lightweight ended-session record is enough for the UI.
+			e.output = nil
+			e.req = model.SessionRequest{}
+			e.dev = model.Device{}
 		}
+		c.pruneSessionsLocked()
 		c.mu.Unlock()
 		close(entry.done)
 	}()

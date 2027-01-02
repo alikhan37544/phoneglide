@@ -2548,6 +2548,7 @@ button {
   color: var(--ink-soft);
 }
 
+.subsection-head .subsection-action { margin-left: auto; }
 .subsection-head {
   display: flex;
   align-items: baseline;

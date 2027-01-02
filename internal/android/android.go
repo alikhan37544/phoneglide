@@ -79,15 +79,18 @@ type Driver struct {
 	mu    sync.Mutex
 	cache map[string]cachedMeta
 
-	labelsMu sync.Mutex
-	labels   map[string]labelCacheEntry
+	labelsMu    sync.Mutex
+	labels      map[string]labelCacheEntry
+	labelJobs   map[string]bool
+	labelRetry  map[string]time.Time
+	labelSaveMu sync.Mutex
 
 	orientationMu    sync.Mutex
 	orientationCache map[string]cachedOrientation
 }
 
 func New(adb, scrcpy string) *Driver {
-	d := &Driver{adbPath: adb, scrcpyPath: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}, labels: map[string]labelCacheEntry{}, orientationCache: map[string]cachedOrientation{}}
+	d := &Driver{adbPath: adb, scrcpyPath: scrcpy, Runner: ExecRunner{}, cache: map[string]cachedMeta{}, labels: map[string]labelCacheEntry{}, labelJobs: map[string]bool{}, labelRetry: map[string]time.Time{}, orientationCache: map[string]cachedOrientation{}}
 	d.loadLabelCache()
 	return d
 }
@@ -409,7 +412,7 @@ func (d *Driver) LaunchApp(ctx context.Context, serial, pkg string) (string, err
 	return "launched " + pkg, nil
 }
 
-func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App, error) {
+func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App, int, error) {
 	args := "pm list packages -f"
 	if !all {
 		args += " -3"
@@ -419,7 +422,7 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 	// whatever packages were returned.
 	entries := ParsePackagePaths(string(out))
 	if len(entries) == 0 && err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Fallback for unusual adb builds that ignore -f.
 	if len(entries) == 0 {
@@ -429,7 +432,7 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 		}
 		out, err = d.shell(ctx, serial, args)
 		if len(out) == 0 && err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, pkg := range ParsePackages(string(out)) {
 			entries = append(entries, packagePath{Package: pkg})
@@ -443,7 +446,7 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 			}
 		}
 	}
-	labels := d.resolveLabels(ctx, serial, entries)
+	labels, pending := d.resolveLabels(ctx, serial, entries)
 	apps := make([]model.App, 0, len(entries))
 	for _, entry := range entries {
 		label := labels[entry.Package]
@@ -452,7 +455,7 @@ func (d *Driver) Apps(ctx context.Context, serial string, all bool) ([]model.App
 		}
 		apps = append(apps, model.App{Package: entry.Package, Label: label, System: systemSet[entry.Package]})
 	}
-	return apps, nil
+	return apps, pending, nil
 }
 
 type packagePath struct {

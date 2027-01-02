@@ -166,15 +166,54 @@ func ParsePyMobileList(output string) []Info {
 }
 
 func (d *Driver) discoverPyMobile(ctx context.Context) ([]Info, error) {
-	_, _, pyMobile, _ := d.toolPaths()
+	ideviceID, _, pyMobile, _ := d.toolPaths()
 	if pyMobile == "" {
 		return nil, errors.New("pymobiledevice3 not installed")
+	}
+	// pymobiledevice3 has a multi-second Python startup cost. Check the fast
+	// libimobiledevice probe first when available; if usbmuxd has no USB
+	// devices (or is not running), the usbmux list would be empty anyway.
+	if ideviceID != "" {
+		out, err := d.run(ctx, ideviceID, "-l")
+		text := strings.TrimSpace(string(out))
+		lower := strings.ToLower(text + " " + errString(err))
+		if strings.Contains(lower, "unable to retrieve device list") || strings.Contains(lower, "no device found") {
+			return nil, nil
+		}
+		if err == nil && text == "" {
+			return nil, nil
+		}
 	}
 	out, err := d.run(ctx, pyMobile, "usbmux", "list")
 	if err != nil {
 		return nil, err
 	}
 	return ParsePyMobileList(string(out)), nil
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// hasRemotePairRecords reports whether this host has any paired
+// RemotePairing (Wi-Fi) iPhone records. Without one, `remote browse` can
+// never yield a usable wireless device and its Python startup cost would
+// otherwise block every discovery cycle.
+func hasRemotePairRecords() bool {
+	entries, err := os.ReadDir(pyMobileHome())
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasPrefix(name, "remote_") && strings.HasSuffix(name, ".plist") {
+			return true
+		}
+	}
+	return false
 }
 
 // WirelessInfo is one device advertising Apple's RemotePairing service over
@@ -416,6 +455,14 @@ func (d *Driver) storeWirelessMeta(id string, info Info) {
 func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	_, _, pyMobile, _ := d.toolPaths()
 	if pyMobile == "" {
+		return nil
+	}
+	if !hasRemotePairRecords() {
+		d.wirelessMu.Lock()
+		d.wirelessAt = time.Now()
+		d.wirelessCache = nil
+		d.wirelessAddr = map[string]string{}
+		d.wirelessMu.Unlock()
 		return nil
 	}
 	d.wirelessMu.Lock()

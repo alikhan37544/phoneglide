@@ -276,6 +276,7 @@ const pending = {
   connect: false,
   refresh: false,
   deps: false,
+  dismissEnded: false,
 };
 
 /* Device screenshot preview is intentionally lightweight; schematics remain the fallback. */
@@ -301,10 +302,13 @@ async function fetchDeviceShot(dev) {
   if (entry.pending) return;
   entry.pending = true;
   deviceShotCache.set(id, entry);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (_) { /* ignore */ } }, 10000) : null;
   try {
     const res = await fetch(`/api/devices/${encodeURIComponent(id)}/screenshot`, {
       headers: state.token ? { 'X-PhoneGlide-Token': state.token } : {},
       cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
     });
     if (!res.ok) return;
     const blob = await res.blob();
@@ -322,6 +326,7 @@ async function fetchDeviceShot(dev) {
   } catch (_) {
     /* keep the calm schematic fallback */
   } finally {
+    if (timer) clearTimeout(timer);
     entry.pending = false;
   }
 }
@@ -1911,7 +1916,7 @@ function syncMainRegions(main, selected, devices, sessions, data) {
       const standalone = { id: '', name: 'Device', driver: '' };
       desired.push({
         name: 'sessions',
-        sig: JSON.stringify([sessions, '', state.mirrorQuality, sortedSet(pending.stops), theme, devices.map(d => [d.id, deviceName(d), d.transport, d.driver])]),
+        sig: JSON.stringify([sessions, '', state.mirrorQuality, sortedSet(pending.stops), pending.dismissEnded, theme, devices.map(d => [d.id, deviceName(d), d.transport, d.driver])]),
         build: () => { const n = buildSessionsSection(standalone, sessions, devices); n.dataset.slot = 'sessions'; return n; },
       });
     }
@@ -1924,7 +1929,7 @@ function syncMainRegions(main, selected, devices, sessions, data) {
       build: () => { const n = buildDeviceHeader(selected); n.dataset.slot = 'hero'; return n; },
     });
     const sessionsSig = JSON.stringify([
-      sessions, selected.id, state.mirrorQuality, sortedSet(pending.stops), theme,
+      sessions, selected.id, state.mirrorQuality, sortedSet(pending.stops), pending.dismissEnded, theme,
       devices.map(d => [d.id, deviceName(d), d.transport, d.driver]),
     ]);
     desired.push({
@@ -2085,18 +2090,27 @@ function rememberedRecords(data) {
   const saved = (data && Array.isArray(data.savedEndpoints)) ? data.savedEndpoints : [];
   for (const ep of saved) {
     if (!ep) continue;
-    if (list.some(rec => rec.address === ep || (rec.driver === 'android' && rec.host && rec.host === endpointHostClient(ep)))) continue;
+    const host = endpointHostClient(ep);
+    if (list.some(rec => rec.address === ep || (rec.driver === 'android' && rec.host && rec.host === host))) continue;
     list.push({
       driver: 'android',
-      id: 'android:' + endpointHostClient(ep),
+      id: 'android:' + host,
       name: '',
       serial: '',
-      host: endpointHostClient(ep),
+      host,
       address: String(ep),
       lastSeen: '',
     });
   }
-  return list;
+  const named = new Set();
+  return list.filter(rec => {
+    if (rec.driver !== 'android') return true;
+    const name = String(rec.name || '').trim().toLowerCase();
+    if (!name) return true;
+    if (named.has(name)) return false;
+    named.add(name);
+    return true;
+  });
 }
 
 function rememberedMatchesDevice(rec, devices) {
@@ -2121,10 +2135,31 @@ function rememberedSubtitle(rec) {
   return ['Android wireless', rec.address || rec.host || ''].filter(Boolean).join(' · ');
 }
 
+function uniqueNearbyServices(mdns, devices) {
+  const known = new Set();
+  for (const d of devices || []) {
+    if (!d) continue;
+    if (d.address) known.add(String(d.address).toLowerCase());
+    if (d.serial) known.add(String(d.serial).toLowerCase());
+  }
+  const seen = new Set();
+  const out = [];
+  for (const s of mdns || []) {
+    if (!s || typeof s !== 'object') continue;
+    const address = typeof s.address === 'string' ? s.address.trim() : '';
+    if (!address) continue;
+    const key = address.toLowerCase();
+    if (known.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out;
+}
+
 function buildSidebar(devices, selected) {
   const onlineCount = devices.filter(d => d.state === 'online').length;
   const data = state.data || {};
-  const mdns = (data.discovery && data.discovery.mdns) || [];
+  const mdns = uniqueNearbyServices((data.discovery && data.discovery.mdns) || [], devices);
 
   const brand = h('div', { class: 'brand' },
     h('div', { class: 'brand-logo' }, logoSvg(58)),
@@ -2360,7 +2395,7 @@ function buildMainTop(selected, data) {
 }
 
 function buildEmptyState(devices, data) {
-  const mdns = (data.discovery && data.discovery.mdns) || [];
+  const mdns = uniqueNearbyServices((data.discovery && data.discovery.mdns) || [], devices);
   const mdnsError = (data.discovery && data.discovery.mdns_error) || '';
   const hasDevices = devices.length > 0;
   return h('div', { class: 'empty-state' },
@@ -2646,7 +2681,12 @@ function buildSessionsSection(dev, sessions, devices) {
   if (ended.length) {
     section.appendChild(h('div', { class: 'subsection-head' },
       h('h3', { class: 'subsection-title' }, copy('Ended sessions', 'Ended flights')),
-      h('span', { class: 'subsection-sub' }, copy('Exited or failed — dismiss to clear them from the list.', 'Exited or failed — dismiss to clear them from the board.'))
+      h('span', { class: 'subsection-sub' }, copy('Exited or failed — dismiss to clear them from the list.', 'Exited or failed — dismiss to clear them from the board.')),
+      h('button', {
+        type: 'button', class: 'btn btn-paper btn-xs subsection-action',
+        title: 'Dismiss all ended sessions', disabled: pending.dismissEnded,
+        onclick: () => dismissEndedSessions(),
+      }, pending.dismissEnded ? spinner() : icon('trash'), h('span', null, 'Clear ended'))
     ));
     section.appendChild(h('div', { class: 'session-grid' }, ended.map(s => buildSessionCard(s, nameFor(s.device_id)))));
   }
@@ -2889,6 +2929,22 @@ async function launchSession(dev, body, opts) {
     if (e && e.status !== 401) toast(`Could not start ${KIND_LABELS[body.kind] || 'session'}: ${e.message}`, 'error');
   } finally {
     pending.launches.delete(key);
+    await refreshAfterMutation();
+  }
+}
+
+async function dismissEndedSessions() {
+  if (pending.dismissEnded) return;
+  pending.dismissEnded = true;
+  renderMain();
+  try {
+    const res = await api('/api/sessions/ended', { method: 'DELETE' });
+    const count = Number(res && res.dismissed) || 0;
+    toast(count ? `Dismissed ${count} ended session${count === 1 ? '' : 's'}` : 'No ended sessions to clear', 'success');
+  } catch (e) {
+    if (e && e.status !== 401) toast(`Could not clear ended sessions: ${e.message}`, 'error');
+  } finally {
+    pending.dismissEnded = false;
     await refreshAfterMutation();
   }
 }
@@ -4145,6 +4201,9 @@ function setupAppsPanel() {
     launching: new Set(),
     seq: 0,
     polling: false,
+    pending: 0,
+    pendingPolls: 0,
+    pendingTimer: null,
     driver: String(deviceId).indexOf('ios:') === 0 ? 'ios' : 'android',
   };
 
@@ -4385,7 +4444,9 @@ function setupAppsPanel() {
 
   async function load(showBusy) {
     const seq = ++ui.seq;
+    if (ui.pendingTimer) { clearTimeout(ui.pendingTimer); ui.pendingTimer = null; }
     if (showBusy) {
+      ui.pendingPolls = 0;
       ui.loading = true;
       ui.error = '';
       setButtonBusy(refreshBtn, 'Refreshing…');
@@ -4398,9 +4459,9 @@ function setupAppsPanel() {
     try {
       const results = await Promise.allSettled([
         api(`/api/devices/${encodeURIComponent(deviceId)}`),
-        // First load resolves readable labels from APK manifests/resources;
-        // allow extra time on wireless connections (results are cached).
-        api(appsPath, { timeout: 120000 }),
+        // Labels come from the cache or APK manifests; slow extractions
+        // continue in the background and are picked up by pending polls.
+        api(appsPath, { timeout: 30000 }),
       ]);
       if (seq !== ui.seq) return;
       const devRes = results[0];
@@ -4412,26 +4473,42 @@ function setupAppsPanel() {
         if (devRes.value.driver) ui.driver = devRes.value.driver;
       }
       if (appsRes.status === 'fulfilled') {
-        const raw = appsRes.value && Array.isArray(appsRes.value.apps) ? appsRes.value.apps : (Array.isArray(appsRes.value) ? appsRes.value : []);
+        const value = appsRes.value || {};
+        const raw = Array.isArray(value.apps) ? value.apps : (Array.isArray(value) ? value : []);
         ui.apps = raw.filter(a => a && typeof a === 'object' && a.package)
           .map(a => ({ package: String(a.package), label: String(a.label || a.package), system: Boolean(a.system) }));
+        ui.pending = Number(value.pending) || 0;
         ui.error = '';
       } else {
         ui.apps = [];
+        ui.pending = 0;
         ui.error = (appsRes.reason && appsRes.reason.message) || 'Could not load apps.';
       }
     } catch (e) {
       if (seq !== ui.seq) return;
       if (e && e.status === 401) return;
       ui.apps = [];
+      ui.pending = 0;
       ui.error = (e && e.message) || 'Could not load apps.';
     } finally {
       if (seq === ui.seq) {
         ui.loading = false;
         resetButton(refreshBtn, 'refresh', 'Refresh');
         if (state.token) { renderHeader(); renderNotice(); renderList(); }
+        if (ui.pending > 0 && ui.pendingPolls < 45) schedulePendingRefresh();
       }
     }
+  }
+
+  function schedulePendingRefresh() {
+    if (ui.pendingTimer) return;
+    ui.pendingTimer = setTimeout(() => {
+      ui.pendingTimer = null;
+      if (!state.token || document.hidden) return;
+      ui.pendingPolls += 1;
+      load(false);
+    }, 2000);
+    state.panelTimers.push(ui.pendingTimer);
   }
 
   renderHeader();
