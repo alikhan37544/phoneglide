@@ -46,6 +46,11 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	return out.Bytes(), err
 }
 
+// PyMobileEnv returns the environment needed by long-lived pymobiledevice3
+// child processes (for example the iOS mirror server started by core), not
+// only short-lived discovery commands.
+func PyMobileEnv() []string { return pyMobileEnv() }
+
 // pyMobileEnv supplies the environment pymobiledevice3 needs on hosts where
 // the platform's usbmuxd socket is exposed under an alternate name, and prefers
 // Apple's no-root native tunnel on macOS for automatically chosen tunnels.
@@ -471,6 +476,177 @@ func ParseRemoteBrowse(output string) []WirelessInfo {
 	return out
 }
 
+// ParseRemotePairingHosts extracts and ranks the host:port endpoints printed
+// by `pymobiledevice3 bonjour remotepairing`. Routable IPv4 addresses are
+// preferred over global IPv6 and link-local addresses.
+func ParseRemotePairingHosts(output string) []string {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return nil
+	}
+	var entries []struct {
+		Hostname string `json:"hostname"`
+		Port     int    `json:"port"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
+		return nil
+	}
+	type candidate struct {
+		addr string
+		rank int
+	}
+	seen := map[string]bool{}
+	candidates := make([]candidate, 0, len(entries))
+	for _, entry := range entries {
+		host := strings.TrimSpace(entry.Hostname)
+		if host == "" {
+			continue
+		}
+		port := entry.Port
+		if port <= 0 || port > 65535 {
+			port = 49152
+		}
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		rank := 0
+		checkHost := host
+		if zone := strings.Index(checkHost, "%"); zone >= 0 {
+			if strings.HasPrefix(checkHost[zone+1:], "lo") {
+				continue
+			}
+			checkHost = checkHost[:zone]
+		}
+		if ip := net.ParseIP(strings.Trim(checkHost, "[]")); ip != nil {
+			if ip.IsLoopback() || ip.IsUnspecified() {
+				continue
+			}
+			if ip4 := ip.To4(); ip4 != nil {
+				switch {
+				case ip4.IsLinkLocalUnicast():
+					rank = 1
+				case ip4.IsPrivate():
+					rank = 5
+				default:
+					rank = 4
+				}
+			} else if ip.IsLinkLocalUnicast() {
+				rank = 2
+			} else {
+				rank = 3
+			}
+		} else {
+			rank = 4
+		}
+		candidates = append(candidates, candidate{addr: addr, rank: rank})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].rank > candidates[j].rank })
+	out := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		out = append(out, item.addr)
+	}
+	return out
+}
+
+func hasRemotePairRecordFile(identifier string) bool {
+	if identifier == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(pyMobileHome(), "remote_"+identifier+".plist"))
+	return err == nil
+}
+
+func applyLockdownMeta(raw map[string]any, info *Info) {
+	if raw == nil {
+		return
+	}
+	if info.Name == "" {
+		if v, _ := raw["DeviceName"].(string); v != "" {
+			info.Name = v
+		}
+	}
+	if info.Version == "" {
+		if v, _ := raw["ProductVersion"].(string); v != "" {
+			info.Version = v
+		}
+	}
+	if info.Product == "" {
+		if v, _ := raw["ProductType"].(string); v != "" {
+			info.Product = v
+		}
+	}
+}
+
+// resolveRemotePairingEndpoint maps a native macOS browse entry (which has a
+// UDID but no network address) to the phone's RemotePairing host:port using
+// Bonjour without requiring root. Calling with each candidate also validates
+// the endpoint and returns lockdown metadata for the device.
+func (d *Driver) resolveRemotePairingEndpoint(ctx context.Context, pyMobile, udid string) (string, map[string]any) {
+	if pyMobile == "" || udid == "" || !hasRemotePairRecordFile(udid) {
+		return "", nil
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", nil
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		bctx, bcancel := context.WithTimeout(ctx, 7*time.Second)
+		out, err := d.run(bctx, pyMobile, "bonjour", "remotepairing", "--timeout", "2")
+		bcancel()
+		if err != nil {
+			continue
+		}
+		addrs := ParseRemotePairingHosts(string(out))
+		if len(addrs) == 0 {
+			continue
+		}
+		preferred4 := make([]string, 0, len(addrs))
+		routable := make([]string, 0, len(addrs))
+		for _, addr := range addrs {
+			host, _, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				continue
+			}
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				// Link-local addresses on macOS are the USB NCM link, not Wi-Fi;
+				// using one would make the device disappear when the cable is
+				// unplugged.
+				continue
+			}
+			routable = append(routable, addr)
+			if ip.To4() != nil {
+				preferred4 = append(preferred4, addr)
+			}
+		}
+		if len(preferred4) == 1 {
+			// Exactly one routable IPv4 endpoint is advertised, which is the
+			// common single-iPhone case. Use it directly to avoid an extra slow
+			// Python startup for a validation round-trip.
+			return preferred4[0], nil
+		}
+		for _, addr := range routable {
+			mctx, mcancel := context.WithTimeout(ctx, 6*time.Second)
+			metaOut, metaErr := d.run(mctx, pyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", udid)
+			mcancel()
+			if metaErr != nil {
+				continue
+			}
+			var raw map[string]any
+			if json.Unmarshal(metaOut, &raw) != nil {
+				raw = nil
+			}
+			return addr, raw
+		}
+	}
+	return "", nil
+}
+
 func pyMobileHome() string {
 	home, _ := os.UserHomeDir()
 	legacy := filepath.Join(home, ".pymobiledevice3")
@@ -596,7 +772,7 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 	}
 	d.wirelessMu.Unlock()
 
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	args := []string{"remote", "browse", "--timeout", "1.2"}
 	if runtime.GOOS != "darwin" {
 		// On macOS with pymobiledevice3 11.85+, the native remotepairingd browse
@@ -626,25 +802,33 @@ func (d *Driver) discoverWireless(ctx context.Context) []Info {
 			addr := ""
 			if w.Address != "" {
 				addr = net.JoinHostPort(w.Address, strconv.Itoa(w.Port))
+			}
+			var resolvedMeta map[string]any
+			if addr == "" && runtime.GOOS == "darwin" {
+				// Native remotepairingd only reports the UDID. For an iPhone
+				// paired for Wi-Fi RemotePairing, resolve its host:port over
+				// Bonjour so it remains usable after the USB cable is removed.
+				if prev := d.wirelessEndpoint(w.Identifier); prev != "" {
+					addr = prev
+				} else if resolved, raw := d.resolveRemotePairingEndpoint(ctx, pyMobile, w.Identifier); resolved != "" {
+					addr = resolved
+					resolvedMeta = raw
+				}
+			}
+			if addr != "" {
 				addrs[w.Identifier] = addr
 			}
 			info, ok := d.cachedWirelessMeta(w.Identifier)
 			if !ok {
 				info = Info{UDID: w.Identifier, Name: w.Name, Product: w.Model, Version: w.Version}
+				applyLockdownMeta(resolvedMeta, &info)
+				resolvedMeta = nil
 				if addr != "" && (info.Name == "" || info.Version == "" || info.Product == "") {
 					mctx, mcancel := context.WithTimeout(ctx, 4*time.Second)
 					if metaOut, metaErr := d.run(mctx, pyMobile, "lockdown", "info", "--remotepairing-host", addr, "--udid", w.Identifier); metaErr == nil {
 						var raw map[string]any
 						if json.Unmarshal(metaOut, &raw) == nil {
-							if v, _ := raw["DeviceName"].(string); v != "" {
-								info.Name = v
-							}
-							if v, _ := raw["ProductVersion"].(string); v != "" {
-								info.Version = v
-							}
-							if v, _ := raw["ProductType"].(string); v != "" {
-								info.Product = v
-							}
+							applyLockdownMeta(raw, &info)
 						}
 					}
 					mcancel()
@@ -767,7 +951,7 @@ func transportFromConnection(connection string) string {
 
 func (d *Driver) Discover(ctx context.Context) ([]model.Device, error) {
 	_, _, pyMobile, uxplay := d.toolPaths()
-	dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	ctx = dctx
 	infos, err := d.discoverPyMobile(ctx)

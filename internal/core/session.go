@@ -800,6 +800,9 @@ func waitPort(ctx context.Context, addr string, timeout time.Duration) bool {
 func (c *Core) startProcess(dev model.Device, req model.SessionRequest, bin string, args []string, url string, port int, waitForViewer bool, quality string) (*model.Session, error) {
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(sessionCtx, bin, args...)
+	if dev.Driver == model.DriverIOS {
+		cmd.Env = ios.PyMobileEnv()
+	}
 	configureProcessGroup(cmd)
 	output := &ringBuffer{}
 	cmd.Stdout, cmd.Stderr = output, output

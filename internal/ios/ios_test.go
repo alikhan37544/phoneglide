@@ -171,6 +171,20 @@ func TestParseRemoteBrowseNativeDevices(t *testing.T) {
 	}
 }
 
+func TestParseRemotePairingHosts(t *testing.T) {
+	out := `[{"hostname":"fe80::1%lo0","port":49152},{"hostname":"fe80::70bc:ebff:fe81:35a8%anri0","port":49152},{"hostname":"2401:db00::1","port":49152},{"hostname":"192.168.1.14","port":49152}]`
+	got := ParseRemotePairingHosts(out)
+	if len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	if got[0] != "192.168.1.14:49152" || got[1] != "[2401:db00::1]:49152" {
+		t.Fatalf("unexpected ranking: %v", got)
+	}
+	if ParseRemotePairingHosts("not json") != nil {
+		t.Fatal("expected nil for invalid JSON")
+	}
+}
+
 func TestParseRemoteBrowseNativeArrayAndVersionSuffix(t *testing.T) {
 	out := `[{"identifier":"RP-1","address":"192.168.1.34","port":49152,"deviceInfo":{"DeviceName":"iPhone"}}]`
 	got := ParseRemoteBrowse(out)
